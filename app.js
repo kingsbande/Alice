@@ -10,6 +10,7 @@ const accessInput = $("#access-code"), accessError = $("#access-error");
 const userNameInput = $("#user-name"), modeButtons = document.querySelectorAll("[data-mode]");
 const modeIndicator = $("#mode-indicator"), standbyNotice = $("#standby-notice");
 const voiceEngineSelect = $("#voice-engine"), ttsAudio = new Audio();
+const voiceEngineStatus = $("#voice-engine-status");
 const pcControlEnabledInput = $("#pc-control-enabled"), pcHelperUrlInput = $("#pc-helper-url"), pcHelperTokenInput = $("#pc-helper-token");
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "Alice is thinking…", speaking: "Alice is speaking. Tap the mic to talk." };
@@ -47,7 +48,7 @@ let pendingItem = null, editingDraft = false, draftCard = null;
 let pcCapabilities = null, pcCapabilitiesRequest = 0, pcCapabilitiesUnavailable = false;
 let mode = "tap", activeSpeechCancel = null;
 let activeAudioUrl = null, audioUnlocked = false;
-let consecutiveFishFailures = 0, fishDisabledForSession = false, builtInNoticeShown = false;
+let consecutiveFishFailures = 0, fishCooldownUntil = 0;
 let voiceNotice = "";
 let conversationNoSpeechRetries = 0, conversationRetryTimer = null;
 let standbyRestartTimer = null, standbyRestartCount = 0, standbyRestartWindowStarted = 0;
@@ -108,6 +109,28 @@ function announceStatus(message, isError = false) {
 function announceVoiceNotice(message) {
   voiceNotice = message;
   announceStatus(message);
+}
+
+function setSpokenEngine(engine) {
+  if (voiceEngineStatus) voiceEngineStatus.textContent = `Voice: ${engine}`;
+}
+
+function shouldUseFishAudio() {
+  return voiceEngineSelect.value !== "builtin" && Date.now() >= fishCooldownUntil;
+}
+
+function noteFishFailure(error, chunkNumber) {
+  const errorCode = error && error.code ? error.code : "voice_unavailable";
+  console.debug("[Alice voice fallback]", { errorCode, chunkNumber });
+  if (errorCode === "voice_limit") {
+    announceVoiceNotice("Fish Audio's daily character limit has been reached. Using the built-in voice.");
+  }
+  consecutiveFishFailures++;
+  if (consecutiveFishFailures >= 3) {
+    fishCooldownUntil = Date.now() + 60_000;
+    consecutiveFishFailures = 0;
+    announceVoiceNotice("Fish Audio is unavailable. I'll try it again in 60 seconds.");
+  }
 }
 
 function setState(s, msg, isError) {
@@ -1008,18 +1031,40 @@ function pickVoice() {
 
 function makeSentenceChunks(text) {
   const clean = text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*_`#>]/g, "").trim();
-  const sentences = clean.match(/[^.!?]+[.!?]*/g) || (clean ? [clean] : []);
+  const sentences = clean.match(/[^.!?…\n]+[.!?…]*["')}\]]*|\n+/g) || (clean ? [clean] : []);
   const chunks = [];
-  for (const sentence of sentences) {
+  let group = "";
+  const pushGroup = () => {
+    if (group) chunks.push(group);
+    group = "";
+  };
+  const splitOversizedSentence = (sentence) => {
     let remaining = sentence.trim();
     while (remaining.length > 600) {
       let splitAt = remaining.lastIndexOf(" ", 600);
       if (splitAt < 1) splitAt = 600;
       chunks.push(remaining.slice(0, splitAt).trim());
-      remaining = remaining.slice(splitAt).trim();
+      remaining = remaining.slice(splitAt).trimStart();
     }
     if (remaining) chunks.push(remaining);
+  };
+
+  for (const sentence of sentences) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > 600) {
+      pushGroup();
+      splitOversizedSentence(trimmed);
+      continue;
+    }
+    if (group && group.length + trimmed.length + 1 > 250) pushGroup();
+    if (trimmed.length > 250) {
+      chunks.push(trimmed);
+      continue;
+    }
+    group = group ? `${group} ${trimmed}` : trimmed;
   }
+  pushGroup();
   return chunks;
 }
 
@@ -1074,6 +1119,7 @@ function unlockAudio() {
 
 function releaseAudioSource() {
   ttsAudio.pause();
+  ttsAudio.onplaying = null;
   ttsAudio.onended = null;
   ttsAudio.onerror = null;
   if (activeAudioUrl) {
@@ -1093,6 +1139,7 @@ function playFishAudio(blob) {
     const finish = (error) => {
       if (settled) return;
       settled = true;
+      ttsAudio.onplaying = null;
       ttsAudio.onended = null;
       ttsAudio.onerror = null;
       if (activeAudioUrl === url) {
@@ -1102,8 +1149,13 @@ function playFishAudio(blob) {
       if (error) reject(error);
       else resolve();
     };
+    ttsAudio.onplaying = () => setSpokenEngine("Fish Audio");
     ttsAudio.onended = () => finish();
-    ttsAudio.onerror = () => finish(new Error("Audio playback failed."));
+    ttsAudio.onerror = () => {
+      const error = new Error("Audio playback failed.");
+      error.code = "voice_playback_failed";
+      finish(error);
+    };
     ttsAudio.src = url;
     const playResult = ttsAudio.play();
     if (playResult && typeof playResult.catch === "function") {
@@ -1119,6 +1171,7 @@ function speakBuiltIn(chunks, token) {
     return new Promise((resolve) => {
       const utterance = new SpeechSynthesisUtterance(chunk);
       if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
+      utterance.onstart = () => setSpokenEngine("Built-in");
       utterance.onend = resolve;
       utterance.onerror = resolve;
       speechSynthesis.speak(utterance);
@@ -1126,12 +1179,69 @@ function speakBuiltIn(chunks, token) {
   }), Promise.resolve());
 }
 
+async function fetchFishAudioWithRetry(text, controllers, shouldCancel) {
+  const backoffMs = [500, 1500];
+  for (let attempt = 0; ; attempt++) {
+    if (shouldCancel()) {
+      const error = new Error("Speech cancelled.");
+      error.code = "voice_cancelled";
+      throw error;
+    }
+
+    const controller = new AbortController();
+    controllers.add(controller);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15000);
+    try {
+      const response = await authenticatedFetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const knownCodes = ["voice_limit", "voice_rate_limited", "voice_timeout", "voice_unavailable"];
+        const error = new Error("Fish Audio voice unavailable.");
+        error.code = knownCodes.includes(data.error)
+          ? data.error
+          : response.status === 429
+            ? "voice_rate_limited"
+            : response.status === 504 ? "voice_timeout" : "voice_unavailable";
+        error.status = response.status;
+        throw error;
+      }
+      return await response.blob();
+    } catch (caught) {
+      let error = caught instanceof Error ? caught : new Error("Fish Audio voice unavailable.");
+      if (timedOut || (error && error.name === "AbortError" && !shouldCancel())) {
+        error = new Error("Fish Audio request timed out.");
+        error.code = "voice_timeout";
+        error.status = 504;
+      } else if (!error.code) {
+        error.code = shouldCancel() ? "voice_cancelled" : "voice_unavailable";
+      }
+      const retryable = error.code === "voice_rate_limited" ||
+        error.code === "voice_timeout" ||
+        (error.status >= 500 && error.status <= 599);
+      if (!retryable || attempt >= backoffMs.length || shouldCancel()) throw error;
+      await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt]));
+    } finally {
+      clearTimeout(timeout);
+      controllers.delete(controller);
+    }
+  }
+}
+
 function speak(text, timing = null) {
   if (streamSpeech) teardownStreamSpeech();
   const previousCancel = activeSpeechCancel;
   activeSpeechCancel = null;
   if (previousCancel) previousCancel();
-  if (!fishDisabledForSession) voiceNotice = "";
+  voiceNotice = "";
   const token = ++speakToken;
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   releaseAudioSource();
@@ -1144,7 +1254,8 @@ function speak(text, timing = null) {
 
   return new Promise((resolve) => {
     let settled = false;
-    let fishEnabled = voiceEngineSelect.value !== "builtin" && !fishDisabledForSession;
+    let fishEnabled = shouldUseFishAudio();
+    let fishFailed = false;
     const controllers = new Set();
     const pending = new Map();
     const finish = () => {
@@ -1168,46 +1279,14 @@ function speak(text, timing = null) {
     };
     const fetchChunk = (index) => {
       if (pending.has(index)) return pending.get(index);
-      const controller = new AbortController();
-      controllers.add(controller);
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const request = authenticatedFetch("/api/speak", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: chunks[index] }),
-        signal: controller.signal,
-      }).then(async (response) => {
-        if (!response.ok) {
-          let reason = "";
-          if (response.status === 429) {
-            const data = await response.json().catch(() => ({}));
-            reason = data.error || "";
-          }
-          const error = new Error("Fish Audio voice unavailable.");
-          error.voiceLimit = reason === "voice_limit";
-          throw error;
-        }
-        return response.blob();
-      }).finally(() => {
-        clearTimeout(timeout);
-        controllers.delete(controller);
-      });
+      const request = fetchFishAudioWithRetry(
+        chunks[index],
+        controllers,
+        () => token !== speakToken || fishFailed,
+      );
       request.catch(() => {});
       pending.set(index, request);
       return request;
-    };
-    const noteFishFailure = (error) => {
-      consecutiveFishFailures++;
-      if (error.voiceLimit) {
-        announceVoiceNotice("Fish Audio's daily character limit has been reached. Using the built-in voice.");
-      }
-      if (consecutiveFishFailures >= 3) {
-        fishDisabledForSession = true;
-        if (!builtInNoticeShown) {
-          builtInNoticeShown = true;
-          announceVoiceNotice("Using the built-in voice for now.");
-        }
-      }
     };
     const fallback = async (startIndex) => {
       if (token !== speakToken) return;
@@ -1229,7 +1308,6 @@ function speak(text, timing = null) {
         try {
           const audio = await request;
           if (token !== speakToken) return;
-          consecutiveFishFailures = 0;
           const nextRequest = index + 1 < chunks.length ? fetchChunk(index + 1) : null;
           if (index === 0 && timing) {
             console.info("[Alice timing]", {
@@ -1240,9 +1318,11 @@ function speak(text, timing = null) {
           }
           try {
             await playFishAudio(audio);
+            consecutiveFishFailures = 0;
           } catch (error) {
             if (token !== speakToken) return;
-            noteFishFailure(error);
+            noteFishFailure(error, index + 1);
+            fishFailed = true;
             fishEnabled = false;
             controllers.forEach((controller) => controller.abort());
             await fallback(index);
@@ -1252,7 +1332,8 @@ function speak(text, timing = null) {
           request = nextRequest;
         } catch (error) {
           if (token !== speakToken) return;
-          noteFishFailure(error);
+          noteFishFailure(error, index + 1);
+          fishFailed = true;
           fishEnabled = false;
           controllers.forEach((controller) => controller.abort());
           await fallback(index);
@@ -1261,8 +1342,9 @@ function speak(text, timing = null) {
         }
       }
       finish();
-    })().catch(() => {
+    })().catch((error) => {
       if (token === speakToken) {
+        if (fishEnabled) noteFishFailure(error, 1);
         void speakBuiltIn(chunks, token).finally(finish);
       }
     });
@@ -1302,31 +1384,36 @@ let streamSpeech = null;
 
 function takeSpeechChunks(buffer) {
   const chunks = [];
-  let rest = buffer;
-  const boundary = /[.!?…]+["')}\]]*\s|\n+/;
+  const sentences = [];
+  let cursor = 0;
+  const boundary = /[.!?…]+["')}\]]*(?:\s+|$)|\n+/g;
   let match;
-  const addBoundedChunks = (text, includeRemainder) => {
-    let remaining = text;
-    while (remaining.length > 220) {
-      let cut = remaining.lastIndexOf(" ", 220);
-      if (cut < 1) cut = 220;
-      const chunk = remaining.slice(0, cut).trim();
-      if (chunk) chunks.push(chunk);
-      remaining = remaining.slice(cut).trimStart();
-    }
-    if (includeRemainder) {
-      if (remaining.trim()) chunks.push(remaining.trim());
-      return "";
-    }
-    return remaining;
-  };
-  while ((match = boundary.exec(rest))) {
+  while ((match = boundary.exec(buffer))) {
     const end = match.index + match[0].length;
-    const sentence = rest.slice(0, end).trim();
-    if (sentence) addBoundedChunks(sentence, true);
-    rest = rest.slice(end);
+    const sentence = buffer.slice(cursor, end).trim();
+    if (sentence) sentences.push(sentence);
+    cursor = end;
   }
-  rest = addBoundedChunks(rest, false);
+  const groups = makeSentenceChunks(sentences.join(" "));
+  if (groups.length && groups[groups.length - 1].length < 250) {
+    const held = groups.pop();
+    const trailing = buffer.slice(cursor).trimStart();
+    const rest = [held, trailing].filter(Boolean).join(" ");
+    if (rest.length > 600) {
+      const bounded = makeSentenceChunks(rest);
+      chunks.push(...groups);
+      chunks.push(...bounded.slice(0, -1));
+      return { chunks, rest: bounded[bounded.length - 1] || "" };
+    }
+    return { chunks: groups, rest };
+  }
+  chunks.push(...groups);
+  let rest = buffer.slice(cursor).trimStart();
+  if (rest.length > 600) {
+    const bounded = makeSentenceChunks(rest);
+    chunks.push(...bounded.slice(0, -1));
+    rest = bounded[bounded.length - 1] || "";
+  }
   return { chunks, rest };
 }
 
@@ -1362,44 +1449,14 @@ function beginStreamSpeech(timing = null) {
   return streamSpeech;
 }
 
-function fetchStreamSpeech(text, sp) {
-  const controller = new AbortController();
-  sp.controllers.add(controller);
-  const timeout = setTimeout(() => controller.abort(), 9000);
-  const request = authenticatedFetch("/api/speak", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-    signal: controller.signal,
-  }).then(async (response) => {
-    if (!response.ok) {
-      let reason = "";
-      if (response.status === 429) {
-        const data = await response.json().catch(() => ({}));
-        reason = data.error || "";
-      }
-      const error = new Error("Fish Audio voice unavailable.");
-      error.voiceLimit = reason === "voice_limit";
-      throw error;
-    }
-    return response.blob();
-  }).finally(() => {
-    clearTimeout(timeout);
-    sp.controllers.delete(controller);
-  });
-  request.catch(() => {});
-  return request;
-}
-
 function enqueueStreamSpeech(text) {
   const clean = text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*_`#>]/g, "").trim();
   if (!clean) return;
-  const { chunks, rest } = takeSpeechChunks(clean);
-  const parts = [...chunks, rest.trim()].filter(Boolean);
-  if (!parts.length) return;
+  const chunks = makeSentenceChunks(clean);
+  if (!chunks.length) return;
   if (!streamSpeech) beginStreamSpeech();
   const sp = streamSpeech;
-  parts.forEach((part) => sp.queue.push({ text: part }));
+  chunks.forEach((chunk) => sp.queue.push({ text: chunk }));
   void drainStreamSpeech();
 }
 
@@ -1410,10 +1467,22 @@ async function drainStreamSpeech() {
   try {
     while (streamSpeech === sp && sp.index < sp.queue.length && sp.token === speakToken) {
       const item = sp.queue[sp.index++];
-      if (!sp.fishFailed && voiceEngineSelect.value !== "builtin" && !fishDisabledForSession) {
-        item.promise = fetchStreamSpeech(item.text, sp);
+      if (!sp.fishFailed && shouldUseFishAudio()) {
+        item.promise = fetchFishAudioWithRetry(
+          item.text,
+          sp.controllers,
+          () => sp.token !== speakToken || sp.cancelled || sp.fishFailed,
+        );
+        item.promise.catch(() => {});
         const nextItem = sp.queue[sp.index];
-        if (nextItem) nextItem.promise = fetchStreamSpeech(nextItem.text, sp);
+        if (nextItem) {
+          nextItem.promise = fetchFishAudioWithRetry(
+            nextItem.text,
+            sp.controllers,
+            () => sp.token !== speakToken || sp.cancelled || sp.fishFailed,
+          );
+          nextItem.promise.catch(() => {});
+        }
       }
       await playStreamChunk(item, sp);
     }
@@ -1441,17 +1510,7 @@ async function playStreamChunk(item, sp) {
     } catch (error) {
       if (sp.token !== speakToken || sp.cancelled) return;
       sp.fishFailed = true;
-      if (error.voiceLimit) {
-        announceVoiceNotice("Fish Audio's daily character limit has been reached. Using the built-in voice.");
-      }
-      consecutiveFishFailures++;
-      if (consecutiveFishFailures >= 3) {
-        fishDisabledForSession = true;
-        if (!builtInNoticeShown) {
-          builtInNoticeShown = true;
-          announceVoiceNotice("Using the built-in voice for now.");
-        }
-      }
+      noteFishFailure(error, sp.index);
       sp.controllers.forEach((controller) => controller.abort());
       sp.controllers.clear();
       for (let index = sp.index; index < sp.queue.length; index++) {

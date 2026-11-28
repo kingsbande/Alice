@@ -71,7 +71,18 @@ Chrome's Local Network Access permission is rolling out from Chrome 142. Because
 ## Personality and settings
 Alice uses a calm, capable, quietly witty butler-like style: concise spoken replies, honest uncertainty, and rare dry humor. Open **Settings** to choose what she calls you, and choose **Auto (Fish Audio, then built-in)** or **Built-in only** for speech. These preferences are stored in this browser's local storage. The browser voice picker selects the voice used by the built-in engine and for Fish Audio fallback.
 
-For a Fish Audio voice, choose one from the [Fish Audio voice library](https://fish.audio/) and copy its model id into `FISH_VOICE_ID`. Only clone or use a voice you have permission to use. Fish Audio's free API access or free plan terms may change or be time-limited, and use may be limited to personal purposes; check Fish Audio's current pricing and terms before deploying. Alice automatically uses the built-in browser voice when Fish Audio is unavailable or the free access ends. Streamed replies are split into chunks of at most 220 characters, with at most two Fish Audio requests in flight, to stay within the speech endpoint's per-request limit and avoid bursts. The TTS character cap is best-effort because serverless instances do not share memory; use a durable shared counter if you need a hard cap.
+For a Fish Audio voice, choose one from the [Fish Audio voice library](https://fish.audio/) and copy its model id into `FISH_VOICE_ID`. Only clone or use a voice you have permission to use. Fish Audio's free API access or free plan terms may change or be time-limited, and use may be limited to personal purposes; check Fish Audio's current pricing and terms before deploying. Alice automatically uses the built-in browser voice when Fish Audio is unavailable or the free access ends. Replies are grouped into sentence-sized chunks of about 250 characters (never more than 600), with at most two Fish Audio requests in flight. Failed requests are retried twice before that chunk and the rest of the reply use the browser voice. Three consecutive failures trigger a 60-second Fish Audio cool-down; Alice then tries Fish Audio again automatically. The TTS character cap is best-effort because serverless instances do not share memory; use a durable shared counter if you need a hard cap.
+
+### Troubleshooting voice
+
+In **Settings**, the voice status shows which engine spoke the most recent chunk. If a chunk falls back, open the browser console to see its error code and chunk number.
+
+- `voice_rate_limited` (HTTP 429): Fish Audio is rate-limiting requests. Alice retries twice, then uses the browser voice for the rest of that reply.
+- `voice_limit` (HTTP 429): Alice's configured daily character cap was reached. This is not a Fish Audio rate limit and is not retried.
+- `voice_timeout` (HTTP 504): the Fish Audio request exceeded its timeout. Alice retries twice before falling back.
+- `voice_unavailable` (HTTP 502): Fish Audio returned another error or could not be reached. Alice retries twice before falling back.
+
+After retries fail, that chunk and the rest of its reply use the browser voice. Three consecutive Fish Audio failures start a 60-second cool-down; replies during the cool-down use the browser voice, and Alice then tries Fish Audio again automatically. Fish Audio is not disabled permanently for the session.
 
 ## Memory
 Alice keeps two things: the recent conversation, so reopening the page restores the thread, and a short list of facts you asked her to remember. Say “remember that I live in Blantyre”, “forget that”, “what do you remember”, or “forget everything”. The **Memory** section of Settings lists every fact with its own **Forget** button, accepts new ones by hand, and clears the lot. A new conversation clears the chat, not the facts.

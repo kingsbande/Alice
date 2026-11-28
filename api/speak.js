@@ -1,6 +1,6 @@
 const { checkAccess } = require("./_auth.js");
 
-const TTS_TIMEOUT_MS = 8000;
+const TTS_TIMEOUT_MS = 12000;
 const DEFAULT_DAILY_CHARACTER_LIMIT = 20000;
 let dailyCharacterCount = 0;
 let dailyCharacterDate = "";
@@ -24,6 +24,13 @@ function reserveCharacters(characterCount) {
   if (dailyCharacterCount + characterCount > limit) return false;
   dailyCharacterCount += characterCount;
   return true;
+}
+
+function releaseCharacters(characterCount) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (dailyCharacterDate === today) {
+    dailyCharacterCount = Math.max(0, dailyCharacterCount - characterCount);
+  }
 }
 
 module.exports = async (req, res) => {
@@ -50,6 +57,7 @@ module.exports = async (req, res) => {
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+  let upstreamStatus = null;
   try {
     const body = { text, format: "mp3" };
     if (process.env.FISH_VOICE_ID) body.reference_id = process.env.FISH_VOICE_ID;
@@ -64,14 +72,25 @@ module.exports = async (req, res) => {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    if (!response.ok) return res.status(502).json({ error: "voice_unavailable" });
+    upstreamStatus = response.status;
+    if (!response.ok) {
+      releaseCharacters(characterCount);
+      const errorCode = response.status === 429 ? "voice_rate_limited" : "voice_unavailable";
+      console.warn("[alice speak]", { upstreamStatus, errorCode });
+      return res.status(errorCode === "voice_rate_limited" ? 429 : 502).json({ error: errorCode });
+    }
 
     const audio = Buffer.from(await response.arrayBuffer());
     res.setHeader("Content-Type", "audio/mpeg");
     res.setHeader("Cache-Control", "no-store");
     return res.status(200).send(audio);
-  } catch {
-    return res.status(502).json({ error: "voice_unavailable" });
+  } catch (error) {
+    releaseCharacters(characterCount);
+    const timedOut = error && error.name === "AbortError";
+    const errorCode = timedOut ? "voice_timeout" : "voice_unavailable";
+    const status = timedOut ? 504 : 502;
+    console.warn("[alice speak]", { upstreamStatus, errorCode });
+    return res.status(status).json({ error: errorCode });
   } finally {
     clearTimeout(timeout);
   }
