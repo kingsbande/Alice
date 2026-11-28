@@ -24,6 +24,12 @@
     "brightness_up",
     "brightness_down",
     "microphone_mute",
+    "switch_window",
+    "close_window",
+    "minimize_all",
+    "type_text",
+    "clipboard_copy",
+    "clipboard_paste",
     "shutdown",
     "restart"
   ]

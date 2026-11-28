@@ -1,0 +1,2476 @@
+const $ = (s) => document.querySelector(s);
+const orb = $("#orb"), statusEl = $("#status"), log = $("#log"), box = $("#box");
+const welcome = $("#welcome"), sendButton = $("#send");
+const stateLabel = $("#state-label"), captionEl = $("#caption"), voiceLog = $("#voice-log");
+const pendingHost = $("#pending"), textMicButton = $("#text-mic");
+const viewButtons = document.querySelectorAll("[data-view]");
+const viewVoice = $("#view-voice"), viewText = $("#view-text");
+const appShell = $(".app-shell"), accessGate = $("#access-gate"), accessForm = $("#access-form");
+const accessInput = $("#access-code"), accessError = $("#access-error");
+const userNameInput = $("#user-name"), modeButtons = document.querySelectorAll("[data-mode]");
+const modeIndicator = $("#mode-indicator"), standbyNotice = $("#standby-notice");
+const voiceEngineSelect = $("#voice-engine"), ttsAudio = new Audio();
+const pcControlEnabledInput = $("#pc-control-enabled"), pcHelperUrlInput = $("#pc-helper-url"), pcHelperTokenInput = $("#pc-helper-token");
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "Alice is thinking…", speaking: "Alice is speaking. Tap the mic to talk." };
+const STATE_LABELS = { idle: "READY", listening: "LISTENING", thinking: "PROCESSING", speaking: "SPEAKING" };
+
+const accessStore = {
+  get: () => { try { return sessionStorage.getItem("aliceAccessCode") || ""; } catch { return ""; } },
+  set: (value) => { try { sessionStorage.setItem("aliceAccessCode", value); } catch {} },
+  remove: () => { try { sessionStorage.removeItem("aliceAccessCode"); } catch {} },
+};
+// A stable id for this browser. Memory is scoped to (access code, device id);
+// there are no accounts, and the id is never derived from the access code.
+const deviceStore = {
+  get: () => { try { return localStorage.getItem("aliceDeviceId") || ""; } catch { return ""; } },
+  set: (value) => { try { localStorage.setItem("aliceDeviceId", value); } catch {} },
+};
+const DEVICE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function newId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+let deviceId = deviceStore.get();
+if (!DEVICE_ID_PATTERN.test(deviceId)) {
+  deviceId = newId();
+  deviceStore.set(deviceId);
+}
+
+let state = "idle", rec = null, history = [], speakToken = 0, voices = [], activeRequest = null;
+let streamInFlight = false, currentView = "voice";
+let accessCode = accessStore.get(), accessCodePromise = null, resolveAccessCode = null;
+let pendingItem = null, editingDraft = false, draftCard = null;
+let pcCapabilities = null, pcCapabilitiesRequest = 0, pcCapabilitiesUnavailable = false;
+let mode = "tap", activeSpeechCancel = null;
+let activeAudioUrl = null, audioUnlocked = false;
+let consecutiveFishFailures = 0, fishDisabledForSession = false, builtInNoticeShown = false;
+let voiceNotice = "";
+let conversationNoSpeechRetries = 0, conversationRetryTimer = null;
+let standbyRestartTimer = null, standbyRestartCount = 0, standbyRestartWindowStarted = 0;
+let standbyFailureCount = 0, standbyListeningForCommand = false, awaitingStandbyCommand = false;
+let standbyNoticeShown = false;
+const CONFIRMATION_PATTERN = /^(?:yes(?:,?\s+(?:please(?:\s+send(?: it)?)?|send(?: it)?|go ahead))?|send(?: it)?|go ahead(?: and send(?: it)?)?|confirm)(?: please)?[.!?]*$/i;
+const PC_CONFIRMATION_PATTERN = /^(?:yes(?:,?\s+please)?|confirm|go ahead)(?: please)?[.!?]*$/i;
+const CANCELLATION_PATTERN = /^(?:no|cancel|stop|don't|don’t|discard)(?: it| this draft| the draft)?[.!?]*$/i;
+const PC_ACTION_TARGET_GROUP = { open_app: "apps", open_folder: "folders", open_site: "sites", close_app: "apps" };
+const PC_TEXT_ACTIONS = ["type_text", "clipboard_copy"];
+const PC_TEXT_LIMIT = 500;
+// Kept in step with api/_tools.js and pc-agent/server.js.
+const PC_ACTIONS = [
+  "open_app", "open_folder", "open_site", "close_app", "volume_up", "volume_down", "mute",
+  "media_play_pause", "media_next", "media_previous", "brightness_up", "brightness_down",
+  "microphone_mute", "lock_screen", "switch_window", "close_window", "minimize_all",
+  "type_text", "clipboard_copy", "clipboard_paste", "shutdown", "restart",
+];
+const PC_POWER_ACTIONS = ["shutdown", "restart"];
+// Cards and runners, one entry per tool the server can propose.
+const CLIENT_TOOLS = {
+  draft_email: { label: "Email draft", run: sendPendingDraft },
+  pc_action: { label: "Confirm PC action", run: confirmPendingPcAction },
+  set_timer: { label: "Timer", run: () => {} },
+};
+const CONVERSATION_END_PATTERN = /^(?:goodbye|that's all|stop listening|thank you,? that's all)\b/i;
+const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?alice\b/i;
+
+function updateControls() {
+  sendButton.disabled = state === "thinking" || streamInFlight || !box.value.trim();
+  if (draftCard) {
+    draftCard.querySelectorAll("button, input, textarea").forEach((control) => {
+      control.disabled = state === "thinking";
+    });
+  }
+}
+
+function updateModeUI() {
+  modeButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  });
+  const microphoneMayBeOpen = state === "listening" && (mode === "conversation" || mode === "standby");
+  modeIndicator.hidden = !microphoneMayBeOpen;
+  if (microphoneMayBeOpen) {
+    modeIndicator.textContent = mode === "conversation"
+      ? "Hands-free on"
+      : standbyListeningForCommand
+        ? "Standby: listening for your command"
+        : "Standby: say “Alice”";
+  }
+}
+
+function announceStatus(message, isError = false) {
+  statusEl.textContent = message;
+  statusEl.className = isError ? "error" : "";
+}
+
+function announceVoiceNotice(message) {
+  voiceNotice = message;
+  announceStatus(message);
+}
+
+function setState(s, msg, isError) {
+  state = s;
+  orb.dataset.state = s;
+  stateLabel.textContent = STATE_LABELS[s] || "READY";
+  if (s === "listening") captionEl.textContent = "";
+  orb.disabled = s === "thinking";
+  orb.setAttribute("aria-label", s === "listening" ? "Stop voice input" : s === "speaking" ? "Interrupt Alice and use voice input" : s === "thinking" ? "Alice is thinking" : "Start voice input");
+  statusEl.textContent = msg || LABELS[s];
+  statusEl.className = isError ? "error" : "";
+  updateControls();
+  updateModeUI();
+}
+
+function mirrorLine(role, text) {
+  const mirror = document.createElement("p");
+  mirror.className = role;
+  const tag = document.createElement("strong");
+  tag.textContent = role === "user" ? "YOU" : "ALICE";
+  mirror.append(tag, document.createTextNode(text));
+  voiceLog.append(mirror);
+  while (voiceLog.children.length > 16) voiceLog.firstElementChild.remove();
+  voiceLog.scrollTop = voiceLog.scrollHeight;
+}
+
+function addLine(role, text) {
+  welcome.hidden = true;
+  const p = document.createElement("p");
+  p.className = role; p.textContent = text;
+  log.append(p);
+  mirrorLine(role, text);
+  p.scrollIntoView({ block: "end", behavior: "smooth" });
+}
+
+function openAccessGate(message) {
+  accessError.textContent = message || "";
+  accessGate.hidden = false;
+  appShell.setAttribute("aria-hidden", "true");
+  accessInput.focus();
+}
+
+function closeAccessGate() {
+  accessGate.hidden = true;
+  appShell.removeAttribute("aria-hidden");
+}
+
+function requestAccessCode(message) {
+  if (accessCodePromise) {
+    if (message) accessError.textContent = message;
+    return accessCodePromise;
+  }
+  openAccessGate(message);
+  accessCodePromise = new Promise((resolve) => {
+    resolveAccessCode = resolve;
+  });
+  return accessCodePromise;
+}
+
+accessForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const enteredCode = accessInput.value.trim();
+  if (!enteredCode) {
+    accessError.textContent = "Enter your access code to continue.";
+    accessInput.focus();
+    return;
+  }
+  accessCode = enteredCode;
+  accessStore.set(accessCode);
+  accessInput.value = "";
+  closeAccessGate();
+  if (resolveAccessCode) {
+    const resolve = resolveAccessCode;
+    resolveAccessCode = null;
+    accessCodePromise = null;
+    resolve(accessCode);
+  }
+});
+
+if (accessCode) closeAccessGate();
+else openAccessGate("");
+
+async function authenticatedFetch(url, options) {
+  let code = accessCode;
+  while (true) {
+    if (!code) code = await requestAccessCode("Enter your access code to continue.");
+    const response = await fetch(url, {
+      ...options,
+      headers: { ...(options.headers || {}), "x-alice-key": code, "x-alice-device": deviceId },
+    });
+    if (response.status !== 401) return response;
+
+    const data = await response.json().catch(() => ({}));
+    accessCode = "";
+    accessStore.remove();
+    if (/not configured/i.test(data.error || "")) {
+      throw new Error(data.error);
+    }
+    code = await requestAccessCode(data.error || "Access code was rejected. Enter it again.");
+  }
+}
+
+function addDraftField(container, label, value, className) {
+  const field = document.createElement("div");
+  field.className = "draft-field";
+  const name = document.createElement("dt");
+  name.textContent = label;
+  const content = document.createElement("dd");
+  content.className = className || "";
+  content.textContent = value;
+  field.append(name, content);
+  container.append(field);
+}
+
+// The draft card is fixed to the bottom of the window, so in text mode it has to
+// sit above the composer rather than on top of it — otherwise the input Alice asks
+// the user to type their changes into is covered.
+function positionPending() {
+  if (!pendingItem || currentView !== "text") {
+    pendingHost.style.bottom = "";
+    pendingHost.style.maxHeight = "";
+    return;
+  }
+  const footer = $(".chat-footer");
+  const statusbar = $(".statusbar");
+  const clearance =
+    (footer ? footer.getBoundingClientRect().height : 0) +
+    (statusbar ? statusbar.getBoundingClientRect().height : 0) +
+    10;
+  pendingHost.style.bottom = `${Math.round(clearance)}px`;
+  pendingHost.style.maxHeight = `${Math.max(200, Math.round(window.innerHeight - clearance - 24))}px`;
+}
+
+window.addEventListener("resize", positionPending);
+
+function removeDraftCard() {
+  if (draftCard) draftCard.remove();
+  draftCard = null;
+  positionPending();
+}
+
+function renderDraftCard() {
+  removeDraftCard();
+  if (!pendingItem) return;
+
+  welcome.hidden = true;
+  const card = document.createElement("section");
+  card.className = "draft-card";
+  const toolName = pendingItem.name;
+  const isEmailDraft = toolName === "draft_email";
+  const isPcAction = toolName === "pc_action";
+  const pendingDraft = isEmailDraft ? pendingItem.args : null;
+  const label = (CLIENT_TOOLS[toolName] && CLIENT_TOOLS[toolName].label) || "Action";
+  card.setAttribute("aria-label", isPcAction ? "PC action confirmation" : `${label} card`);
+  const heading = document.createElement("h2");
+  heading.textContent = isEmailDraft && editingDraft ? "Edit email draft" : label;
+  card.append(heading);
+
+  if (isEmailDraft && editingDraft) {
+    const fields = {};
+    for (const [key, label, value, multiline, maxLength] of [
+      ["recipient", "To (contact name)", pendingDraft.recipient, false, 120],
+      ["subject", "Subject", pendingDraft.subject, false, 150],
+      ["body", "Body", pendingDraft.body, true, 3000],
+    ]) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "draft-field";
+      const inputLabel = document.createElement("label");
+      inputLabel.className = "draft-label";
+      inputLabel.textContent = label;
+      const input = document.createElement(multiline ? "textarea" : "input");
+      input.value = value;
+      input.maxLength = maxLength;
+      inputLabel.htmlFor = `draft-${key}`;
+      input.id = `draft-${key}`;
+      wrapper.append(inputLabel, input);
+      card.append(wrapper);
+      fields[key] = input;
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "Save changes";
+    save.addEventListener("click", () => {
+      const recipient = fields.recipient.value.trim().replace(/\s+/g, " ");
+      const subject = fields.subject.value.replace(/[\r\n]+/g, " ").trim();
+      const body = fields.body.value.trim();
+      if (!recipient || recipient.length > 120 || recipient.includes("@") || !subject || subject.length > 150 || !body || body.length > 3000) {
+        statusEl.textContent = "Check the contact name, subject, and body lengths.";
+        statusEl.className = "error";
+        return;
+      }
+      pendingItem = { name: "draft_email", args: { recipient, subject, body } };
+      editingDraft = false;
+      statusEl.textContent = "Draft updated. It has not been sent.";
+      statusEl.className = "";
+      renderDraftCard();
+    });
+    const stopEditing = document.createElement("button");
+    stopEditing.type = "button";
+    stopEditing.textContent = "Cancel edit";
+    stopEditing.addEventListener("click", () => {
+      editingDraft = false;
+      renderDraftCard();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel draft";
+    cancel.addEventListener("click", () => cancelPendingItem(false));
+    actions.append(save, stopEditing, cancel);
+    card.append(actions);
+  } else if (isEmailDraft) {
+    const details = document.createElement("div");
+    addDraftField(details, "To", pendingDraft.recipient);
+    addDraftField(details, "Subject", pendingDraft.subject);
+    addDraftField(details, "Body", pendingDraft.body, "draft-body");
+    card.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const send = document.createElement("button");
+    send.type = "button";
+    send.className = "primary";
+    send.textContent = "Send email";
+    send.addEventListener("click", sendPendingDraft);
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => cancelPendingItem(false));
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.textContent = "Edit";
+    edit.addEventListener("click", () => {
+      editingDraft = true;
+      renderDraftCard();
+      $("#draft-recipient").focus();
+    });
+    actions.append(send, cancel, edit);
+    card.append(actions);
+  } else if (isPcAction) {
+    const pcAction = pendingItem.args;
+    const details = document.createElement("div");
+    addDraftField(details, "Action", pcAction.action.replace(/_/g, " "));
+    if (pcAction.target) addDraftField(details, "Target", pcAction.target);
+    if (pcAction.text) addDraftField(details, "Text", pcAction.text, "draft-body");
+    if (pendingItem.awaitingPowerConfirmation) {
+      const warning = document.createElement("p");
+      warning.textContent = pcAction.action === "shutdown"
+        ? "This will immediately shut down your PC. Unsaved work may be lost."
+        : "This will immediately restart your PC. Unsaved work may be lost.";
+      details.append(warning);
+    }
+    card.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.className = "primary";
+    confirm.textContent = pendingItem.awaitingPowerConfirmation
+      ? pcAction.action === "shutdown" ? "Shut down now" : "Restart now"
+      : "Confirm";
+    confirm.addEventListener("click", confirmPendingPcAction);
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => cancelPendingItem(false));
+    actions.append(confirm, cancel);
+    card.append(actions);
+  } else if (toolName === "set_timer") {
+    const details = document.createElement("div");
+    const timer = pendingItem.timer;
+    const field = document.createElement("div");
+    field.className = "draft-field";
+    const remaining = document.createElement("dd");
+    remaining.className = "draft-body";
+    remaining.textContent = formatClock(timer.remaining);
+    field.append(remaining);
+    details.append(field);
+    if (timer.label) addDraftField(details, "For", timer.label);
+    card.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel timer";
+    cancel.addEventListener("click", () => stopTimer());
+    actions.append(cancel);
+    card.append(actions);
+    pendingItem.update = () => { remaining.textContent = formatClock(pendingItem.timer.remaining); };
+  }
+
+  pendingHost.append(card);
+  draftCard = card;
+  updateControls();
+  positionPending();
+  card.scrollIntoView({ block: "end", behavior: "smooth" });
+}
+
+function cancelPendingItem(announce) {
+  if (!pendingItem) return;
+  if (pendingItem.name === "set_timer") stopTimer(false);
+  pendingItem = null;
+  editingDraft = false;
+  removeDraftCard();
+  if (announce) addLine("user", announce);
+  addLine("alice", "Cancelled.");
+  void speakAndContinue("Cancelled.");
+}
+
+/* ---------- timers ---------- */
+// One timer at a time. It lives in the page, so it only runs while Alice is open;
+// closing the tab or reloading cancels it, which the spoken confirmation says.
+let timerInterval = null, timerAudio = null;
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  const pad = (value) => String(value).padStart(2, "0");
+  return hours ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${minutes}:${pad(rest)}`;
+}
+
+function formatSpokenDuration(seconds) {
+  const total = Math.round(seconds);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  const parts = [];
+  if (minutes) parts.push(`${minutes} minute${minutes === 1 ? "" : "s"}`);
+  if (rest || !minutes) parts.push(`${rest} second${rest === 1 ? "" : "s"}`);
+  return parts.join(" and ");
+}
+
+function playTimerChime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    timerAudio = timerAudio || new Ctx();
+    for (const [frequency, at] of [[880, 0], [1180, 0.18], [880, 0.36]]) {
+      const oscillator = timerAudio.createOscillator();
+      const gain = timerAudio.createGain();
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.0001, timerAudio.currentTime + at);
+      gain.gain.exponentialRampToValueAtTime(0.18, timerAudio.currentTime + at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, timerAudio.currentTime + at + 0.16);
+      oscillator.connect(gain).connect(timerAudio.destination);
+      oscillator.start(timerAudio.currentTime + at);
+      oscillator.stop(timerAudio.currentTime + at + 0.18);
+    }
+  } catch {}
+}
+
+function stopTimer(announce) {
+  if (timerInterval) clearInterval(timerInterval);
+  timerInterval = null;
+  if (announce) {
+    const label = pendingItem && pendingItem.timer ? pendingItem.timer.label : "";
+    const message = label ? `Stopped the ${label} timer.` : "Timer stopped.";
+    addLine("alice", message);
+    void speakAndContinue(message);
+  }
+  pendingItem = null;
+  removeDraftCard();
+}
+
+function startTimer(args) {
+  if (timerInterval) clearInterval(timerInterval);
+  const endsAt = Date.now() + args.seconds * 1000;
+  pendingItem = { name: "set_timer", args, timer: { remaining: args.seconds, label: args.label, endsAt } };
+  timerInterval = setInterval(() => {
+    if (!pendingItem || pendingItem.name !== "set_timer") {
+      clearInterval(timerInterval);
+      timerInterval = null;
+      return;
+    }
+    pendingItem.timer.remaining = Math.max(0, Math.round((endsAt - Date.now()) / 1000));
+    if (pendingItem.update) pendingItem.update();
+    if (pendingItem.timer.remaining <= 0) finishTimer();
+  }, 1000);
+  renderDraftCard();
+  announceStatus(`Timer running: ${formatClock(args.seconds)} left.`);
+}
+
+function finishTimer() {
+  if (timerInterval) clearInterval(timerInterval);
+  timerInterval = null;
+  const label = pendingItem && pendingItem.timer ? pendingItem.timer.label : "";
+  pendingItem = null;
+  removeDraftCard();
+  playTimerChime();
+  const message = label ? `Time's up for ${label}.` : "Time's up.";
+  addLine("alice", message);
+  announceStatus(message);
+  void speakAndContinue(message);
+}
+
+/* ---------- speaking ---------- */
+// Alice's default voice: the first match in this list that exists on the device.
+const PREFERRED = [/google uk english female/i, /aria|jenny|zira/i, /samantha|karen|moira|tessa|serena/i, /female/i];
+const store = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+
+/* ---------- permanent memory ---------- */
+// Two things survive a reload: the recent conversation, and a short list of
+// things the user asked Alice to remember. Upstash holds them server-side; when
+// it is not configured or not reachable the same two things live in this
+// browser instead, so memory never becomes a reason a chat fails.
+const TRANSCRIPT_LIMIT = 60;
+const FACT_LIMIT = 40;
+const memoryList = $("#memory-list"), memoryStatus = $("#memory-status");
+const memoryClear = $("#memory-clear"), memoryForm = $("#memory-form"), memoryInput = $("#memory-input");
+const memory = { available: null, facts: [] };
+let memorySaveTimer = null, memoryLoaded = false;
+
+function readLocalJson(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+function writeLocalJson(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+
+function pushHistory(...entries) {
+  for (const entry of entries) {
+    if (entry && (entry.role === "user" || entry.role === "assistant") && typeof entry.content === "string" && entry.content) {
+      history.push({ role: entry.role, content: entry.content });
+    }
+  }
+  if (history.length > TRANSCRIPT_LIMIT) history = history.slice(-TRANSCRIPT_LIMIT);
+  scheduleTranscriptSave();
+}
+
+function scheduleTranscriptSave() {
+  clearTimeout(memorySaveTimer);
+  memorySaveTimer = setTimeout(() => { void persistTranscript(); }, 900);
+}
+
+async function persistTranscript() {
+  const entries = history.slice(-TRANSCRIPT_LIMIT).map((entry) => ({ role: entry.role, content: entry.content, at: Date.now() }));
+  if (memory.available === false) {
+    writeLocalJson("aliceTranscriptLocal", entries);
+    return;
+  }
+  try {
+    const res = await authenticatedFetch("/api/memory", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript: entries }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.available === false) {
+      memory.available = false;
+      writeLocalJson("aliceTranscriptLocal", entries);
+      renderMemoryPanel();
+      return;
+    }
+    if (!res.ok) throw new Error("save failed");
+  } catch {
+    writeLocalJson("aliceTranscriptLocal", entries);
+  }
+}
+
+function clearHistory() {
+  history = [];
+  clearTimeout(memorySaveTimer);
+  void persistTranscript();
+}
+
+function hydrateTranscript(entries) {
+  if (history.length) return;
+  const restored = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && typeof entry.content === "string" && entry.content)
+    .slice(-TRANSCRIPT_LIMIT)
+    .map((entry) => ({ role: entry.role, content: entry.content }));
+  if (!restored.length) return;
+  history = restored;
+  log.replaceChildren();
+  voiceLog.replaceChildren();
+  welcome.hidden = true;
+  for (const entry of restored) {
+    const line = document.createElement("p");
+    line.className = entry.role;
+    line.textContent = entry.content;
+    log.append(line);
+    mirrorLine(entry.role, entry.content);
+  }
+  log.lastElementChild?.scrollIntoView({ block: "end" });
+}
+
+async function loadMemory() {
+  if (memoryLoaded) return;
+  memoryLoaded = true;
+  try {
+    const res = await authenticatedFetch("/api/memory", { method: "GET" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.available === true) {
+      memory.available = true;
+      memory.facts = Array.isArray(data.facts) ? data.facts : [];
+      hydrateTranscript(data.transcript);
+    } else {
+      memory.available = res.ok && data.available === false ? false : null;
+      memory.facts = readLocalJson("aliceFactsLocal");
+      hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
+    }
+  } catch {
+    memory.available = null;
+    memory.facts = readLocalJson("aliceFactsLocal");
+    hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
+  }
+  renderMemoryPanel();
+}
+
+function recallSummary() {
+  const texts = memory.facts.map((fact) => fact.text).filter(Boolean);
+  if (!texts.length) return "I haven't been asked to remember anything yet.";
+  if (texts.length === 1) return `I remember this: ${texts[0]}.`;
+  const shown = texts.slice(0, 4);
+  const rest = texts.length - shown.length;
+  return `I remember: ${shown.join("; ")}${rest > 0 ? `, and ${rest} more you can see in Settings` : ""}.`;
+}
+
+async function rememberFact(text) {
+  if (memory.available === false) {
+    memory.facts = [...memory.facts, { id: newId(), text, createdAt: Date.now() }].slice(-FACT_LIMIT);
+    writeLocalJson("aliceFactsLocal", memory.facts);
+    renderMemoryPanel();
+    return;
+  }
+  const res = await authenticatedFetch("/api/memory", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.available === false) {
+    memory.available = false;
+    return rememberFact(text);
+  }
+  if (!res.ok || !Array.isArray(data.facts)) throw new Error(data.error || "I couldn't save that just now.");
+  memory.facts = data.facts;
+  renderMemoryPanel();
+}
+
+async function forgetFact(id) {
+  if (memory.available === false) {
+    memory.facts = memory.facts.filter((fact) => fact.id !== id);
+    writeLocalJson("aliceFactsLocal", memory.facts);
+    renderMemoryPanel();
+    return;
+  }
+  const res = await authenticatedFetch(`/api/memory?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  const data = await res.json().catch(() => ({}));
+  if (data.available === false) {
+    memory.available = false;
+    return forgetFact(id);
+  }
+  if (!res.ok || !Array.isArray(data.facts)) throw new Error(data.error || "I couldn't forget that just now.");
+  memory.facts = data.facts;
+  renderMemoryPanel();
+}
+
+async function forgetAllFacts() {
+  if (memory.available === false) {
+    memory.facts = [];
+    writeLocalJson("aliceFactsLocal", []);
+    renderMemoryPanel();
+    return;
+  }
+  const res = await authenticatedFetch("/api/memory?all=1", { method: "DELETE" });
+  const data = await res.json().catch(() => ({}));
+  if (data.available === false) {
+    memory.available = false;
+    return forgetAllFacts();
+  }
+  if (!res.ok || !Array.isArray(data.facts)) throw new Error(data.error || "I couldn't clear my notes just now.");
+  memory.facts = data.facts;
+  renderMemoryPanel();
+}
+
+function renderMemoryPanel() {
+  if (!memoryList || !memoryStatus) return;
+  memoryStatus.textContent = memory.available === true
+    ? "Saved on the server for this browser."
+    : memory.available === false
+      ? "Saved in this browser only."
+      : "Connecting…";
+  memoryStatus.classList.toggle("local-only", memory.available === false);
+  memoryList.replaceChildren();
+
+  if (!memory.facts.length) {
+    const empty = document.createElement("li");
+    empty.className = "memory-empty";
+    empty.textContent = "Nothing remembered yet. Say “remember that…” or add one above.";
+    memoryList.append(empty);
+  } else {
+    for (const fact of memory.facts) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = fact.text;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "memory-forget";
+      remove.dataset.forgetId = fact.id;
+      remove.textContent = "Forget";
+      item.append(label, remove);
+      memoryList.append(item);
+    }
+  }
+  if (memoryClear) memoryClear.disabled = !memory.facts.length;
+}
+
+if (memoryList) {
+  memoryList.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-forget-id]");
+    if (!button) return;
+    button.disabled = true;
+    void forgetFact(button.dataset.forgetId).catch(() => announceStatus("Couldn't forget that just now.", true));
+  });
+}
+if (memoryClear) {
+  memoryClear.addEventListener("click", () => {
+    void forgetAllFacts()
+      .then(() => announceStatus("Memory cleared."))
+      .catch(() => announceStatus("Couldn't clear memory just now.", true));
+  });
+}
+if (memoryForm) {
+  memoryForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = memoryInput.value.trim();
+    if (!text) return;
+    memoryInput.value = "";
+    void rememberFact(text)
+      .then(() => announceStatus("Noted."))
+      .catch(() => {
+        if (!memoryInput.value) memoryInput.value = text;
+        announceStatus("Couldn't save that just now.", true);
+      });
+  });
+}
+
+const REMEMBER_PATTERN = /^(?:please\s+)?remember(?:\s+that)?\s+(.+?)[.!]?$/i;
+const FORGET_ONE_PATTERN = /^(?:please\s+)?forget(?:\s+that)?\s+(.+?)[.!]?$/i;
+const FORGET_ALL_PATTERN = /^(?:please\s+)?forget everything(?: about me)?[.!]?$/i;
+const RECALL_PATTERN = /^(?:what do you (?:remember|know about me)|what have you remembered)\??$/i;
+
+function runMemoryReply(text, work) {
+  addLine("user", text);
+  pushHistory({ role: "user", content: text });
+  setState("thinking", "Making a note…");
+  Promise.resolve()
+    .then(work)
+    .then((reply) => {
+      addLine("alice", reply);
+      pushHistory({ role: "assistant", content: reply });
+      setState("idle");
+      void speakAndContinue(reply);
+    })
+    .catch((error) => {
+      const reply = error.message || "I couldn't update my notes just now.";
+      addLine("alice", reply);
+      pushHistory({ role: "assistant", content: reply });
+      setState("idle", reply, true);
+      void speakAndContinue(reply);
+    });
+}
+
+function handleMemoryCommand(text) {
+  if (RECALL_PATTERN.test(text)) {
+    addLine("user", text);
+    const reply = recallSummary();
+    addLine("alice", reply);
+    pushHistory({ role: "user", content: text }, { role: "assistant", content: reply });
+    void speakAndContinue(reply);
+    return true;
+  }
+  if (FORGET_ALL_PATTERN.test(text)) {
+    runMemoryReply(text, async () => {
+      await forgetAllFacts();
+      return "Done. I've cleared my notes.";
+    });
+    return true;
+  }
+  const forget = text.match(FORGET_ONE_PATTERN);
+  if (forget) {
+    const phrase = forget[1].trim().toLowerCase();
+    runMemoryReply(text, async () => {
+      const match = memory.facts.find((fact) => fact.text.toLowerCase().includes(phrase));
+      if (!match) return "I don't have a note about that.";
+      await forgetFact(match.id);
+      return "I've forgotten that.";
+    });
+    return true;
+  }
+  const remember = text.match(REMEMBER_PATTERN);
+  if (remember) {
+    const fact = remember[1].trim();
+    runMemoryReply(text, async () => {
+      await rememberFact(fact);
+      return "Noted.";
+    });
+    return true;
+  }
+  return false;
+}
+
+void loadMemory();
+
+/* ---------- voice / text views ---------- */
+function setView(nextView, options = {}) {
+  currentView = nextView === "text" ? "text" : "voice";
+  viewVoice.hidden = currentView !== "voice";
+  viewText.hidden = currentView !== "text";
+  viewButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.view === currentView));
+  });
+  store.set("aliceViewMode", currentView);
+  positionPending();
+  if (!options.silent) announceStatus(currentView === "text" ? "Text mode." : "Voice mode.");
+  if (currentView === "text") {
+    log.scrollTop = log.scrollHeight;
+    if (options.focus) box.focus({ preventScroll: true });
+  } else if (options.focus) {
+    orb.focus({ preventScroll: true });
+  }
+}
+
+viewButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    unlockAudio();
+    setView(button.dataset.view, { focus: true });
+  });
+});
+
+textMicButton.addEventListener("click", () => {
+  unlockAudio();
+  if (state === "thinking" || streamInFlight) return;
+  setView("voice", { focus: true });
+  if (state !== "listening") startTapListening();
+});
+
+setView(store.get("aliceViewMode") === "text" ? "text" : "voice", { silent: true });
+
+const savedPcControlEnabled = store.get("alicePcControlEnabled") === "true";
+pcControlEnabledInput.checked = savedPcControlEnabled;
+pcHelperUrlInput.value = store.get("alicePcHelperUrl") || "http://127.0.0.1:8765";
+pcHelperTokenInput.value = store.get("alicePcHelperToken") || "";
+pcControlEnabledInput.addEventListener("change", () => {
+  store.set("alicePcControlEnabled", String(pcControlEnabledInput.checked));
+  void refreshPcCapabilities();
+});
+pcHelperUrlInput.addEventListener("change", () => {
+  store.set("alicePcHelperUrl", pcHelperUrlInput.value);
+  void refreshPcCapabilities();
+});
+pcHelperTokenInput.addEventListener("change", () => {
+  store.set("alicePcHelperToken", pcHelperTokenInput.value);
+  void refreshPcCapabilities();
+});
+
+function getPcHelperUrl() {
+  const url = new URL(pcHelperUrlInput.value.trim());
+  if (
+    url.protocol !== "http:" ||
+    !["127.0.0.1", "localhost"].includes(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error("The PC helper URL must point to localhost.");
+  }
+  if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+  return url.origin;
+}
+
+function sanitizePcCapabilities(value) {
+  const validKey = /^[a-z0-9 _-]{1,30}$/i;
+  const cleanList = (list) => Array.isArray(list)
+    ? [...new Set(list.filter((key) => typeof key === "string" && validKey.test(key)))].slice(0, 30)
+    : [];
+  return {
+    apps: cleanList(value && value.apps),
+    folders: cleanList(value && value.folders),
+    sites: cleanList(value && value.sites),
+    controls: cleanList(value && value.controls),
+  };
+}
+
+function validatePcAction(value) {
+  if (!pcCapabilities || !value || !PC_ACTIONS.includes(value.action)) return null;
+  const group = PC_ACTION_TARGET_GROUP[value.action];
+  if (group) {
+    if (typeof value.target !== "string" || !pcCapabilities[group].includes(value.target)) return null;
+    return { action: value.action, target: value.target, text: null };
+  }
+  if (!pcCapabilities.controls.includes(value.action)) return null;
+  if (PC_TEXT_ACTIONS.includes(value.action)) {
+    if (typeof value.text !== "string") return null;
+    const text = value.text.replace(/\r\n?/g, "\n").trim();
+    if (!text || text.length > PC_TEXT_LIMIT) return null;
+    return { action: value.action, target: null, text };
+  }
+  return { action: value.action, target: null, text: null };
+}
+
+async function refreshPcCapabilities() {
+  const requestId = ++pcCapabilitiesRequest;
+  pcCapabilities = null;
+  pcCapabilitiesUnavailable = false;
+  if (!pcControlEnabledInput.checked) return;
+
+  try {
+    const helperUrl = getPcHelperUrl();
+    const pairingToken = pcHelperTokenInput.value.trim();
+    if (!pairingToken) throw new Error("Pairing token is missing.");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    let response;
+    try {
+      response = await fetch(`${helperUrl}/capabilities`, {
+        headers: { Authorization: `Bearer ${pairingToken}` },
+        redirect: "error",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!response.ok) throw new Error("PC helper did not accept the request.");
+    const result = await response.json();
+    if (requestId !== pcCapabilitiesRequest) return;
+    pcCapabilities = sanitizePcCapabilities(result);
+    pcCapabilitiesUnavailable = false;
+    announceStatus("PC helper connected.");
+  } catch {
+    if (requestId !== pcCapabilitiesRequest) return;
+    pcCapabilities = null;
+    pcCapabilitiesUnavailable = true;
+    announceStatus("Can't reach the PC helper. Is it running?", true);
+  }
+}
+
+void refreshPcCapabilities();
+
+const savedUserName = store.get("aliceUserName");
+userNameInput.value = savedUserName === null ? "sir" : savedUserName;
+userNameInput.addEventListener("input", () => store.set("aliceUserName", userNameInput.value));
+const savedVoiceEngine = store.get("aliceVoiceEngine");
+voiceEngineSelect.value = savedVoiceEngine === "builtin" ? "builtin" : "auto";
+voiceEngineSelect.addEventListener("change", () => {
+  store.set("aliceVoiceEngine", voiceEngineSelect.value);
+  voiceNotice = "";
+  announceStatus(voiceEngineSelect.value === "builtin" ? "Using the built-in voice." : "Fish Audio voice enabled with built-in fallback.");
+});
+$("#clear-user-name").addEventListener("click", () => {
+  userNameInput.value = "";
+  store.set("aliceUserName", "");
+  announceStatus("Name preference cleared.");
+});
+
+function getUserName() {
+  return userNameInput.value;
+}
+
+function loadVoices() {
+  voices = speechSynthesis.getVoices().filter((v) => /^en/i.test(v.lang));
+  const sel = $("#voice");
+  if (!sel) return;
+  sel.innerHTML = "";
+  sel.append(new Option("Alice’s default", ""));
+  voices.forEach((v) => sel.append(new Option(`${v.name} (${v.lang})`, v.name)));
+  const saved = store.get("aliceVoice");
+  sel.value = voices.some((v) => v.name === saved) ? saved : "";
+}
+if ("speechSynthesis" in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+
+function pickVoice() {
+  const chosen = voices.find((v) => v.name === store.get("aliceVoice"));
+  if (chosen) return chosen;
+  for (const re of PREFERRED) {
+    const v = voices.find((x) => re.test(x.name));
+    if (v) return v;
+  }
+  return voices[0] || null;
+}
+
+function makeSentenceChunks(text) {
+  const clean = text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*_`#>]/g, "").trim();
+  const sentences = clean.match(/[^.!?]+[.!?]*/g) || (clean ? [clean] : []);
+  const chunks = [];
+  for (const sentence of sentences) {
+    let remaining = sentence.trim();
+    while (remaining.length > 600) {
+      let splitAt = remaining.lastIndexOf(" ", 600);
+      if (splitAt < 1) splitAt = 600;
+      chunks.push(remaining.slice(0, splitAt).trim());
+      remaining = remaining.slice(splitAt).trim();
+    }
+    if (remaining) chunks.push(remaining);
+  }
+  return chunks;
+}
+
+function unlockAudio() {
+  if (audioUnlocked) return;
+
+  const sampleRate = 8000, sampleCount = 800;
+  const wave = new ArrayBuffer(44 + sampleCount);
+  const view = new DataView(wave);
+  const writeText = (offset, value) => {
+    for (let index = 0; index < value.length; index++) view.setUint8(offset + index, value.charCodeAt(index));
+  };
+  writeText(0, "RIFF");
+  view.setUint32(4, 36 + sampleCount, true);
+  writeText(8, "WAVE");
+  writeText(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  writeText(36, "data");
+  view.setUint32(40, sampleCount, true);
+
+  const silentUrl = URL.createObjectURL(new Blob([wave], { type: "audio/wav" }));
+  ttsAudio.muted = true;
+  ttsAudio.src = silentUrl;
+  ttsAudio.onplaying = () => {
+    audioUnlocked = true;
+    ttsAudio.pause();
+    ttsAudio.onplaying = null;
+    ttsAudio.onended = null;
+    ttsAudio.onerror = null;
+    ttsAudio.removeAttribute("src");
+    ttsAudio.load();
+    ttsAudio.muted = false;
+    URL.revokeObjectURL(silentUrl);
+  };
+  const playResult = ttsAudio.play();
+  if (playResult && typeof playResult.catch === "function") {
+    playResult.catch(() => {
+      ttsAudio.muted = false;
+      ttsAudio.onplaying = null;
+      ttsAudio.removeAttribute("src");
+      ttsAudio.load();
+      URL.revokeObjectURL(silentUrl);
+    });
+  }
+}
+
+function releaseAudioSource() {
+  ttsAudio.pause();
+  ttsAudio.onended = null;
+  ttsAudio.onerror = null;
+  if (activeAudioUrl) {
+    URL.revokeObjectURL(activeAudioUrl);
+    activeAudioUrl = null;
+  }
+  ttsAudio.removeAttribute("src");
+  ttsAudio.load();
+}
+
+function playFishAudio(blob) {
+  return new Promise((resolve, reject) => {
+    releaseAudioSource();
+    const url = URL.createObjectURL(blob);
+    activeAudioUrl = url;
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      ttsAudio.onended = null;
+      ttsAudio.onerror = null;
+      if (activeAudioUrl === url) {
+        URL.revokeObjectURL(url);
+        activeAudioUrl = null;
+      }
+      if (error) reject(error);
+      else resolve();
+    };
+    ttsAudio.onended = () => finish();
+    ttsAudio.onerror = () => finish(new Error("Audio playback failed."));
+    ttsAudio.src = url;
+    const playResult = ttsAudio.play();
+    if (playResult && typeof playResult.catch === "function") {
+      playResult.catch((error) => finish(error));
+    }
+  });
+}
+
+function speakBuiltIn(chunks, token) {
+  const voice = pickVoice();
+  return chunks.reduce((sequence, chunk) => sequence.then(() => {
+    if (token !== speakToken || !("speechSynthesis" in window)) return;
+    return new Promise((resolve) => {
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
+      utterance.onend = resolve;
+      utterance.onerror = resolve;
+      speechSynthesis.speak(utterance);
+    });
+  }), Promise.resolve());
+}
+
+function speak(text, timing = null) {
+  if (streamSpeech) teardownStreamSpeech();
+  const previousCancel = activeSpeechCancel;
+  activeSpeechCancel = null;
+  if (previousCancel) previousCancel();
+  if (!fishDisabledForSession) voiceNotice = "";
+  const token = ++speakToken;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  releaseAudioSource();
+
+  const chunks = makeSentenceChunks(text);
+  if (!chunks.length) {
+    if (state === "speaking") setState("idle");
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let fishEnabled = voiceEngineSelect.value !== "builtin" && !fishDisabledForSession;
+    const controllers = new Set();
+    const pending = new Map();
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (activeSpeechCancel === cancel) activeSpeechCancel = null;
+      if (token === speakToken && state === "speaking") setState("idle", voiceNotice || undefined);
+      resolve();
+    };
+    const cancel = () => {
+      if (settled) return;
+      settled = true;
+      if (token === speakToken) speakToken++;
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
+      if ("speechSynthesis" in window) speechSynthesis.cancel();
+      releaseAudioSource();
+      if (activeSpeechCancel === cancel) activeSpeechCancel = null;
+      if (state === "speaking") setState("idle");
+      resolve();
+    };
+    const fetchChunk = (index) => {
+      if (pending.has(index)) return pending.get(index);
+      const controller = new AbortController();
+      controllers.add(controller);
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const request = authenticatedFetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: chunks[index] }),
+        signal: controller.signal,
+      }).then(async (response) => {
+        if (!response.ok) {
+          let reason = "";
+          if (response.status === 429) {
+            const data = await response.json().catch(() => ({}));
+            reason = data.error || "";
+          }
+          const error = new Error("Fish Audio voice unavailable.");
+          error.voiceLimit = reason === "voice_limit";
+          throw error;
+        }
+        return response.blob();
+      }).finally(() => {
+        clearTimeout(timeout);
+        controllers.delete(controller);
+      });
+      request.catch(() => {});
+      pending.set(index, request);
+      return request;
+    };
+    const noteFishFailure = (error) => {
+      consecutiveFishFailures++;
+      if (error.voiceLimit) {
+        announceVoiceNotice("Fish Audio's daily character limit has been reached. Using the built-in voice.");
+      }
+      if (consecutiveFishFailures >= 3) {
+        fishDisabledForSession = true;
+        if (!builtInNoticeShown) {
+          builtInNoticeShown = true;
+          announceVoiceNotice("Using the built-in voice for now.");
+        }
+      }
+    };
+    const fallback = async (startIndex) => {
+      if (token !== speakToken) return;
+      await speakBuiltIn(chunks.slice(startIndex), token);
+    };
+
+    activeSpeechCancel = cancel;
+    setState("speaking");
+    void (async () => {
+      if (!fishEnabled) {
+        await speakBuiltIn(chunks, token);
+        finish();
+        return;
+      }
+
+      let request = fetchChunk(0);
+      for (let index = 0; index < chunks.length; index++) {
+        if (token !== speakToken) return;
+        try {
+          const audio = await request;
+          if (token !== speakToken) return;
+          consecutiveFishFailures = 0;
+          const nextRequest = index + 1 < chunks.length ? fetchChunk(index + 1) : null;
+          if (index === 0 && timing) {
+            console.info("[Alice timing]", {
+              event: "speech-start",
+              timeToSpeechStartMs: Math.round(performance.now() - timing.requestStartedAt),
+              speechQueueDelayMs: Math.round(performance.now() - timing.responseReadyAt),
+            });
+          }
+          try {
+            await playFishAudio(audio);
+          } catch (error) {
+            if (token !== speakToken) return;
+            noteFishFailure(error);
+            fishEnabled = false;
+            controllers.forEach((controller) => controller.abort());
+            await fallback(index);
+            finish();
+            return;
+          }
+          request = nextRequest;
+        } catch (error) {
+          if (token !== speakToken) return;
+          noteFishFailure(error);
+          fishEnabled = false;
+          controllers.forEach((controller) => controller.abort());
+          await fallback(index);
+          finish();
+          return;
+        }
+      }
+      finish();
+    })().catch(() => {
+      if (token === speakToken) {
+        void speakBuiltIn(chunks, token).finally(finish);
+      }
+    });
+  });
+}
+
+function stopSpeaking() {
+  const wasStreaming = Boolean(streamSpeech);
+  if (wasStreaming) teardownStreamSpeech();
+  if (activeSpeechCancel) activeSpeechCancel();
+  else {
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    releaseAudioSource();
+  }
+  if (wasStreaming && state === "speaking") setState("idle");
+}
+
+function resumeListeningAfterSpeech() {
+  if (state === "thinking" || state === "speaking") return;
+  if (mode === "conversation") startConversationListening();
+  else if (mode === "standby") {
+    if (awaitingStandbyCommand) startStandbyCommandListening();
+    else startStandbyListening();
+  }
+}
+
+async function speakAndContinue(text, timing = null) {
+  if (rec) stopListening();
+  await speak(text, timing);
+  resumeListeningAfterSpeech();
+}
+
+/* ---------- streaming speech ---------- */
+// Streaming replies are spoken sentence by sentence, so Alice starts talking
+// while the rest of the answer is still arriving.
+let streamSpeech = null;
+
+function takeSpeechChunks(buffer) {
+  const chunks = [];
+  let rest = buffer;
+  const boundary = /[.!?…]+["')}\]]*\s|\n+/;
+  let match;
+  const addBoundedChunks = (text, includeRemainder) => {
+    let remaining = text;
+    while (remaining.length > 220) {
+      let cut = remaining.lastIndexOf(" ", 220);
+      if (cut < 1) cut = 220;
+      const chunk = remaining.slice(0, cut).trim();
+      if (chunk) chunks.push(chunk);
+      remaining = remaining.slice(cut).trimStart();
+    }
+    if (includeRemainder) {
+      if (remaining.trim()) chunks.push(remaining.trim());
+      return "";
+    }
+    return remaining;
+  };
+  while ((match = boundary.exec(rest))) {
+    const end = match.index + match[0].length;
+    const sentence = rest.slice(0, end).trim();
+    if (sentence) addBoundedChunks(sentence, true);
+    rest = rest.slice(end);
+  }
+  rest = addBoundedChunks(rest, false);
+  return { chunks, rest };
+}
+
+function teardownStreamSpeech() {
+  const sp = streamSpeech;
+  streamSpeech = null;
+  if (!sp) return;
+  sp.cancelled = true;
+  sp.controllers.forEach((controller) => controller.abort());
+  sp.controllers.clear();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  releaseAudioSource();
+  const done = sp.onComplete;
+  sp.onComplete = null;
+  if (done) done();
+}
+
+function beginStreamSpeech(timing = null) {
+  teardownStreamSpeech();
+  const token = ++speakToken;
+  streamSpeech = {
+    token,
+    timing,
+    queue: [],
+    index: 0,
+    running: false,
+    done: false,
+    speaking: false,
+    cancelled: false,
+    controllers: new Set(),
+    onComplete: null,
+  };
+  return streamSpeech;
+}
+
+function fetchStreamSpeech(text, sp) {
+  const controller = new AbortController();
+  sp.controllers.add(controller);
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  const request = authenticatedFetch("/api/speak", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+    signal: controller.signal,
+  }).then(async (response) => {
+    if (!response.ok) {
+      let reason = "";
+      if (response.status === 429) {
+        const data = await response.json().catch(() => ({}));
+        reason = data.error || "";
+      }
+      const error = new Error("Fish Audio voice unavailable.");
+      error.voiceLimit = reason === "voice_limit";
+      throw error;
+    }
+    return response.blob();
+  }).finally(() => {
+    clearTimeout(timeout);
+    sp.controllers.delete(controller);
+  });
+  request.catch(() => {});
+  return request;
+}
+
+function enqueueStreamSpeech(text) {
+  const clean = text.replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*_`#>]/g, "").trim();
+  if (!clean) return;
+  const { chunks, rest } = takeSpeechChunks(clean);
+  const parts = [...chunks, rest.trim()].filter(Boolean);
+  if (!parts.length) return;
+  if (!streamSpeech) beginStreamSpeech();
+  const sp = streamSpeech;
+  parts.forEach((part) => sp.queue.push({ text: part }));
+  void drainStreamSpeech();
+}
+
+async function drainStreamSpeech() {
+  const sp = streamSpeech;
+  if (!sp || sp.running) return;
+  sp.running = true;
+  try {
+    while (streamSpeech === sp && sp.index < sp.queue.length && sp.token === speakToken) {
+      const item = sp.queue[sp.index++];
+      if (!sp.fishFailed && voiceEngineSelect.value !== "builtin" && !fishDisabledForSession) {
+        item.promise = fetchStreamSpeech(item.text, sp);
+        const nextItem = sp.queue[sp.index];
+        if (nextItem) nextItem.promise = fetchStreamSpeech(nextItem.text, sp);
+      }
+      await playStreamChunk(item, sp);
+    }
+  } finally {
+    if (streamSpeech === sp) {
+      sp.running = false;
+      if (sp.done && sp.index >= sp.queue.length) completeStreamSpeech();
+    }
+  }
+}
+
+async function playStreamChunk(item, sp) {
+  if (sp.token !== speakToken || sp.cancelled) return;
+  if (!sp.speaking) {
+    sp.speaking = true;
+    setState("speaking", "Alice is replying…");
+  }
+  if (item.promise) {
+    try {
+      const blob = await item.promise;
+      if (sp.token !== speakToken || sp.cancelled) return;
+      await playFishAudio(blob);
+      consecutiveFishFailures = 0;
+      return;
+    } catch (error) {
+      if (sp.token !== speakToken || sp.cancelled) return;
+      sp.fishFailed = true;
+      if (error.voiceLimit) {
+        announceVoiceNotice("Fish Audio's daily character limit has been reached. Using the built-in voice.");
+      }
+      consecutiveFishFailures++;
+      if (consecutiveFishFailures >= 3) {
+        fishDisabledForSession = true;
+        if (!builtInNoticeShown) {
+          builtInNoticeShown = true;
+          announceVoiceNotice("Using the built-in voice for now.");
+        }
+      }
+      sp.controllers.forEach((controller) => controller.abort());
+      sp.controllers.clear();
+      for (let index = sp.index; index < sp.queue.length; index++) {
+        sp.queue[index].promise = null;
+      }
+    }
+  }
+  await speakBuiltIn([item.text], sp.token);
+}
+
+function finishStreamSpeech() {
+  const sp = streamSpeech;
+  if (!sp) return Promise.resolve();
+  sp.done = true;
+  return new Promise((resolve) => {
+    sp.onComplete = resolve;
+    if (!sp.running && sp.index >= sp.queue.length) completeStreamSpeech();
+  });
+}
+
+function completeStreamSpeech() {
+  const sp = streamSpeech;
+  if (!sp) return;
+  streamSpeech = null;
+  const done = sp.onComplete;
+  sp.onComplete = null;
+  if (sp.token === speakToken && state === "speaking") setState("idle", voiceNotice || undefined);
+  if (done) done();
+}
+
+async function readChatStream(response, onDelta, onReplace) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let reply = "";
+  let meta = {};
+  let failure = null;
+  let finished = false;
+
+  while (!finished) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newlineIndex;
+    while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, newlineIndex).trim();
+      buffer = buffer.slice(newlineIndex + 1);
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload) continue;
+      let event;
+      try {
+        event = JSON.parse(payload);
+      } catch {
+        continue;
+      }
+      if (event.type === "delta" && typeof event.text === "string") {
+        reply += event.text;
+        onDelta(event.text);
+      } else if (event.type === "replace") {
+        // Alice searched and rewrote the answer; the first attempt is discarded.
+        reply = "";
+        if (onReplace) onReplace();
+      } else if (event.type === "meta") {
+        meta = { ...meta, ...event };
+      } else if (event.type === "done") {
+        if (typeof event.reply === "string" && event.reply) reply = event.reply;
+        meta = { ...meta, ...event };
+        finished = true;
+        break;
+      } else if (event.type === "error") {
+        failure = new Error(event.error || "Alice's reply was cut off. Try again.");
+        finished = true;
+        break;
+      }
+    }
+  }
+  try {
+    await reader.cancel();
+  } catch {}
+  if (failure) throw failure;
+  return {
+    reply: reply.trim(),
+    provider: meta.provider || null,
+    searched: Boolean(meta.searched),
+    timing: meta.timing || null,
+  };
+}
+
+/* ---------- asking ---------- */
+async function ask(text, inputTiming = {}, options = {}) {
+  text = text.trim();
+  if (!text || state === "thinking" || streamInFlight) return;
+  addLine("user", text);
+  pushHistory({ role: "user", content: text });
+  const requestHistory = history.slice(-10).map((message) => ({ ...message }));
+  if (options.revisionDraft) {
+    const draft = options.revisionDraft;
+    requestHistory[requestHistory.length - 1].content =
+      `Revise this email draft using the user's requested changes. Return the revised version by calling draft_email. ` +
+      `Contact name: ${draft.recipient}. Subject: ${draft.subject}. Body: ${draft.body}. ` +
+      `Requested changes: ${text}`;
+  }
+  setState("thinking");
+  const controller = new AbortController();
+  activeRequest = controller;
+  const requestStartedAt = performance.now();
+  let responseHeadersMs = null;
+  let firstTokenMs = null;
+  try {
+    const requestBody = { messages: requestHistory, userName: getUserName(), stream: true };
+    if (pcControlEnabledInput.checked && pcCapabilities) requestBody.pcCapabilities = pcCapabilities;
+    const res = await authenticatedFetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+    });
+    if (activeRequest !== controller) return;
+    responseHeadersMs = performance.now() - requestStartedAt;
+
+    const contentType = res.headers.get("content-type") || "";
+    if (res.ok && contentType.includes("text/event-stream") && res.body) {
+      streamInFlight = true;
+      welcome.hidden = true;
+      const line = document.createElement("p");
+      line.className = "alice streaming";
+      log.append(line);
+
+      let reply = "";
+      let speechBuffer = "";
+      let speechStarted = false;
+      const onDelta = (delta) => {
+        if (activeRequest !== controller) return;
+        if (firstTokenMs === null) {
+          firstTokenMs = Math.round(performance.now() - requestStartedAt);
+          setState("speaking", "Alice is replying…");
+        }
+        reply += delta;
+        line.textContent = reply;
+        captionEl.textContent = reply.trim();
+        line.scrollIntoView({ block: "end" });
+        if (!speechStarted) {
+          speechStarted = true;
+          beginStreamSpeech({ requestStartedAt });
+        }
+        speechBuffer += delta;
+        const { chunks, rest } = takeSpeechChunks(speechBuffer);
+        speechBuffer = rest;
+        chunks.forEach((chunk) => enqueueStreamSpeech(chunk));
+      };
+
+      const result = await readChatStream(res, onDelta, () => {
+        reply = "";
+        speechBuffer = "";
+        speechStarted = false;
+        line.textContent = "";
+        captionEl.textContent = "";
+        if (streamSpeech) teardownStreamSpeech();
+      });
+      if (activeRequest !== controller) return;
+      const finalReply = result.reply;
+      if (!finalReply) throw new Error("Alice returned an empty reply.");
+
+      line.classList.remove("streaming");
+      line.textContent = finalReply;
+      captionEl.textContent = finalReply;
+      if (speechStarted) {
+        if (speechBuffer.trim()) enqueueStreamSpeech(speechBuffer.trim());
+      } else {
+        beginStreamSpeech({ requestStartedAt });
+        enqueueStreamSpeech(finalReply);
+      }
+      mirrorLine("alice", finalReply);
+      pushHistory({ role: "assistant", content: finalReply });
+
+      console.info("[Alice timing]", {
+        source: inputTiming.source || "unknown",
+        recognitionMs: inputTiming.recognitionMs == null ? null : Math.round(inputTiming.recognitionMs),
+        responseHeadersMs: Math.round(responseHeadersMs),
+        firstTokenMs,
+        streamed: true,
+        provider: result.provider,
+        providerMs: Number.isFinite(result.timing && result.timing.providerMs) ? result.timing.providerMs : null,
+        serverMs: Number.isFinite(result.timing && result.timing.serverMs) ? result.timing.serverMs : null,
+      });
+
+      const speechFinished = finishStreamSpeech();
+      streamInFlight = false;
+      updateControls();
+      void speechFinished.then(resumeListeningAfterSpeech);
+      return;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (activeRequest !== controller) return;
+    const responseReadyAt = performance.now();
+    if (!res.ok) throw new Error(data.error || "Something went wrong. Try again.");
+    const proposed = validateClientTool(data.tool);
+    console.info("[Alice timing]", {
+      source: inputTiming.source || "unknown",
+      recognitionMs: inputTiming.recognitionMs == null ? null : Math.round(inputTiming.recognitionMs),
+      responseHeadersMs: Math.round(responseHeadersMs),
+      requestMs: Math.round(responseReadyAt - requestStartedAt),
+      provider: data.provider || null,
+      providerMs: Number.isFinite(data.timing && data.timing.providerMs) ? data.timing.providerMs : null,
+      serverMs: Number.isFinite(data.timing && data.timing.serverMs) ? data.timing.serverMs : null,
+    });
+    pushHistory({ role: "assistant", content: data.reply });
+    addLine("alice", data.reply);
+    if (proposed && proposed.name === "draft_email") {
+      const draft = proposed.args;
+      pendingItem = { name: "draft_email", args: draft };
+      editingDraft = false;
+      renderDraftCard();
+      void speakAndContinue(
+        `To ${draft.recipient}. Subject: ${draft.subject}. ${draft.body} Say send to send it, or cancel.`,
+        { requestStartedAt, responseReadyAt },
+      );
+    } else if (proposed && proposed.name === "set_timer") {
+      startTimer(proposed.args);
+      void speakAndContinue(data.reply, { requestStartedAt, responseReadyAt });
+    } else if (proposed) {
+      pendingItem = { name: proposed.name, args: proposed.args };
+      editingDraft = false;
+      renderDraftCard();
+      void speakAndContinue(data.reply, { requestStartedAt, responseReadyAt });
+    } else {
+      void speakAndContinue(data.reply, { requestStartedAt, responseReadyAt });
+    }
+  } catch (err) {
+    if (activeRequest !== controller) return;
+    history.pop();
+    scheduleTranscriptSave();
+    console.info("[Alice timing]", {
+      source: inputTiming.source || "unknown",
+      recognitionMs: inputTiming.recognitionMs == null ? null : Math.round(inputTiming.recognitionMs),
+      responseHeadersMs: responseHeadersMs == null ? null : Math.round(responseHeadersMs),
+      requestMs: Math.round(performance.now() - requestStartedAt),
+      outcome: "error",
+    });
+    const message = err.message || "Can’t reach Alice. Check your connection and try again.";
+    if (streamSpeech) teardownStreamSpeech();
+    const streamingLine = log.querySelector(".alice.streaming");
+    if (streamingLine) {
+      if (streamingLine.textContent.trim()) {
+        streamingLine.classList.remove("streaming");
+      } else {
+        streamingLine.remove();
+      }
+    }
+    setState("idle", message, true);
+    captionEl.textContent = "";
+    if (mode === "conversation") startConversationListening(message, true);
+    else if (mode === "standby") startStandbyListening(message, true);
+  } finally {
+    streamInFlight = false;
+    if (activeRequest === controller) activeRequest = null;
+    updateControls();
+  }
+}
+
+// A proposal from the server is re-checked here before it can touch anything:
+// the server validates, and the browser validates again against live capabilities.
+function validateClientTool(tool) {
+  if (!tool || typeof tool !== "object" || !CLIENT_TOOLS[tool.name]) return null;
+  const args = tool.args;
+  if (tool.name === "draft_email") {
+    const draft = validateDraftEmail(args);
+    return draft ? { name: "draft_email", args: draft } : null;
+  }
+  if (tool.name === "pc_action") {
+    const action = validatePcAction(args);
+    return action ? { name: "pc_action", args: action } : null;
+  }
+  if (tool.name === "set_timer") {
+    const seconds = Number(args && args.seconds);
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 3 * 60 * 60) return null;
+    const label = typeof args.label === "string" ? args.label.trim().slice(0, 80) : "";
+    return { name: "set_timer", args: { seconds: Math.round(seconds), label } };
+  }
+  return null;
+}
+
+function validateDraftEmail(value) {
+  if (
+    !value ||
+    typeof value.recipient !== "string" ||
+    typeof value.subject !== "string" ||
+    typeof value.body !== "string"
+  ) {
+    return null;
+  }
+  const recipient = value.recipient.trim().replace(/\s+/g, " ");
+  const subject = value.subject.replace(/[\r\n]+/g, " ").trim();
+  const body = value.body.trim();
+  if (!recipient || recipient.length > 120 || recipient.includes("@") || !subject ||
+      subject.length > 150 || !body || body.length > 3000) {
+    return null;
+  }
+  return { recipient, subject, body };
+}
+
+async function sendPendingDraft() {
+  if (!pendingItem || pendingItem.name !== "draft_email" || state === "thinking" || streamInFlight) return;
+  unlockAudio();
+  const draft = { ...pendingItem.args };
+  setState("thinking", "Sending email…");
+  try {
+    const res = await authenticatedFetch("/api/send-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Email could not be sent. Try again.");
+    pendingItem = null;
+    editingDraft = false;
+    removeDraftCard();
+    addLine("alice", "Sent.");
+    void speakAndContinue("Sent.");
+  } catch (error) {
+    setState("idle", error.message || "Email could not be sent. Try again.", true);
+    if (mode === "conversation") startConversationListening(error.message, true);
+    else if (mode === "standby") startStandbyListening(error.message, true);
+  }
+}
+
+function confirmPendingPcAction() {
+  if (!pendingItem || pendingItem.name !== "pc_action" || state === "thinking" || streamInFlight) return;
+  if (PC_POWER_ACTIONS.includes(pendingItem.args.action)) {
+    if (pendingItem.awaitingPowerConfirmation) {
+      void runPendingPcAction();
+      return;
+    }
+    pendingItem.awaitingPowerConfirmation = true;
+    renderDraftCard();
+    const phrase = `confirm ${pendingItem.args.action}`;
+    const message = pendingItem.args.action === "shutdown"
+      ? `This will immediately shut down your PC. Unsaved work may be lost. Say "${phrase}" or press Shut down now.`
+      : `This will immediately restart your PC. Unsaved work may be lost. Say "${phrase}" or press Restart now.`;
+    addLine("alice", message);
+    void speakAndContinue(message);
+    return;
+  }
+  void runPendingPcAction();
+}
+
+async function runPendingPcAction() {
+  if (!pendingItem || pendingItem.name !== "pc_action" || state === "thinking" || streamInFlight) return;
+  unlockAudio();
+  const pcAction = validatePcAction(pendingItem.args);
+  if (!pcAction) {
+    cancelPendingItem(false);
+    announceStatus("That PC action is no longer available.", true);
+    return;
+  }
+  pendingItem = null;
+  editingDraft = false;
+  removeDraftCard();
+  setState("thinking", "Running PC action…");
+
+  let message;
+  try {
+    const helperUrl = getPcHelperUrl();
+    const pairingToken = pcHelperTokenInput.value.trim();
+    let response;
+    try {
+      response = await fetch(`${helperUrl}/run`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${pairingToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: pcAction.action, target: pcAction.target || "", ...(pcAction.text ? { text: pcAction.text } : {}) }),
+        redirect: "error",
+      });
+    } catch {
+      throw new Error("The PC helper is unreachable.");
+    }
+
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.ok !== true) {
+      throw new Error(response.status === 401
+        ? "The PC helper rejected the pairing token. Check it in Settings."
+        : result.message || "The PC action could not be completed.");
+    }
+    message = typeof result.message === "string" ? result.message : "Done.";
+  } catch (error) {
+    message = error.message || "The PC action could not be completed.";
+    setState("idle", message, true);
+  }
+
+  addLine("alice", message);
+  void speakAndContinue(message);
+}
+
+function handleMessage(text, inputTiming = {}) {
+  text = text.trim();
+  if (!text || state === "thinking" || streamInFlight) return;
+  if (mode === "conversation" && CONVERSATION_END_PATTERN.test(text)) {
+    setMode("tap", "Conversation mode off.");
+    return;
+  }
+  if (rec) stopListening();
+  stopSpeaking();
+  if (!pendingItem && handleMemoryCommand(text)) return;
+  if (
+    !pendingItem &&
+    pcControlEnabledInput.checked &&
+    pcCapabilitiesUnavailable &&
+    /\b(open|launch|start|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|shut(?:\s+down)?|restart|reboot)\b/i.test(text)
+  ) {
+    const message = "Can't reach the PC helper. Is it running?";
+    addLine("user", text);
+    pushHistory({ role: "user", content: text }, { role: "assistant", content: message });
+    addLine("alice", message);
+    setState("idle", message, true);
+    void speakAndContinue(message);
+    return;
+  }
+  if (!pendingItem) {
+    ask(text, inputTiming);
+    return;
+  }
+
+  if (CANCELLATION_PATTERN.test(text)) {
+    cancelPendingItem(text);
+  } else if (pendingItem.name === "set_timer") {
+    // A running timer is not a pending decision: anything said is a new request.
+    ask(text, inputTiming);
+  } else if (pendingItem.name === "pc_action" && pendingItem.awaitingPowerConfirmation) {
+    const phrase = `confirm ${pendingItem.args.action}`;
+    const spoken = text.trim().replace(/[.!?]+$/, "").trim().toLowerCase();
+    if (spoken === phrase || spoken === `${phrase} please`) {
+      addLine("user", text);
+      void runPendingPcAction();
+    } else {
+      if (PC_CONFIRMATION_PATTERN.test(text)) addLine("user", text);
+      const request = `To continue, say "${phrase}" or press the confirmation button.`;
+      addLine("alice", request);
+      void speakAndContinue(request);
+    }
+  } else if (pendingItem.name === "draft_email" && CONFIRMATION_PATTERN.test(text)) {
+    addLine("user", text);
+    sendPendingDraft();
+  } else if (pendingItem.name === "pc_action" && PC_CONFIRMATION_PATTERN.test(text)) {
+    addLine("user", text);
+    confirmPendingPcAction();
+  } else if (pendingItem.name === "draft_email") {
+    ask(text, inputTiming, { revisionDraft: pendingItem.args });
+  } else {
+    ask(text, inputTiming);
+  }
+}
+
+/* ---------- listening ---------- */
+function createRecognition(continuous) {
+  const recognition = new SR();
+  recognition.lang = "en-US";
+  recognition.continuous = continuous;
+  recognition.interimResults = true;
+  return recognition;
+}
+
+function stopListening() {
+  clearTimeout(conversationRetryTimer);
+  clearTimeout(standbyRestartTimer);
+  conversationRetryTimer = null;
+  standbyRestartTimer = null;
+  const current = rec;
+  rec = null;
+  standbyListeningForCommand = false;
+  if (current) {
+    current.onresult = null;
+    current.onerror = null;
+    current.onend = null;
+    try { current.abort(); } catch {}
+  }
+  if (state === "listening") setState("idle");
+}
+
+function recognitionErrorMessage(error) {
+  return {
+    "not-allowed": "Microphone is blocked. Allow microphone access in your browser’s site settings.",
+    "service-not-allowed": "Microphone is blocked. Allow microphone access in your browser’s site settings.",
+    "no-speech": "Didn’t catch that. Tap and try again.",
+    "network": "Speech recognition needs an internet connection. Check it and try again.",
+    "audio-capture": "No microphone found. Plug one in or type below.",
+    "language-not-supported": "English speech recognition isn’t supported by this browser.",
+  }[error] || "Voice input stopped unexpectedly. Tap to try again.";
+}
+
+function startTapListening() {
+  if (!SR) {
+    setState("idle", "Voice input isn’t supported in this browser. Use Chrome or Edge, or type below.", true);
+    box.focus();
+    return;
+  }
+  if (rec) return;
+
+  let finalText = "", failed = false;
+  const recognitionStartedAt = performance.now();
+  let recognition;
+  try {
+    recognition = createRecognition(false);
+  } catch {
+    setState("idle", "Voice input couldn’t start. Try typing instead.", true);
+    return;
+  }
+  rec = recognition;
+  recognition.onresult = (event) => {
+    let interim = "";
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      const transcript = event.results[index][0].transcript;
+      if (event.results[index].isFinal) finalText += transcript;
+      else interim += transcript;
+    }
+    if (interim) statusEl.textContent = interim;
+  };
+  recognition.onerror = (event) => {
+    if (rec !== recognition) return;
+    failed = true;
+    console.info("[Alice timing]", {
+      source: "voice",
+      recognitionMs: Math.round(performance.now() - recognitionStartedAt),
+      outcome: "recognition-error",
+      error: event.error,
+    });
+    setState("idle", recognitionErrorMessage(event.error), event.error !== "no-speech");
+  };
+  recognition.onend = () => {
+    if (rec !== recognition) return;
+    rec = null;
+    if (failed) return;
+    if (finalText.trim()) {
+      handleMessage(finalText, { source: "voice", recognitionMs: performance.now() - recognitionStartedAt });
+    } else {
+      console.info("[Alice timing]", {
+        source: "voice",
+        recognitionMs: Math.round(performance.now() - recognitionStartedAt),
+        outcome: "no-speech",
+      });
+      setState("idle", "Didn’t catch that. Tap and try again.");
+    }
+  };
+  setState("listening");
+  try {
+    recognition.start();
+  } catch {
+    if (rec === recognition) rec = null;
+    setState("idle", "Voice input couldn’t start. Try typing instead.", true);
+  }
+}
+
+function startConversationListening(statusMessage, isError = false) {
+  if (mode !== "conversation" || !SR || rec || state === "thinking" || state === "speaking") return;
+  clearTimeout(conversationRetryTimer);
+  conversationRetryTimer = null;
+
+  let finalText = "";
+  const recognitionStartedAt = performance.now();
+  let recognition;
+  try {
+    recognition = createRecognition(false);
+  } catch {
+    setMode("tap", "Conversation mode couldn’t start. Try typing instead.", true);
+    return;
+  }
+  rec = recognition;
+  recognition.onresult = (event) => {
+    let interim = "";
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      const transcript = event.results[index][0].transcript;
+      if (event.results[index].isFinal) finalText += transcript;
+      else interim += transcript;
+    }
+    if (interim) statusEl.textContent = interim;
+  };
+  recognition.onerror = (event) => {
+    if (rec !== recognition || event.error === "no-speech") return;
+    console.info("[Alice timing]", {
+      source: "voice",
+      recognitionMs: Math.round(performance.now() - recognitionStartedAt),
+      outcome: "recognition-error",
+      error: event.error,
+    });
+    setMode("tap", recognitionErrorMessage(event.error), true);
+  };
+  recognition.onend = () => {
+    if (rec !== recognition) return;
+    rec = null;
+    if (mode !== "conversation") return;
+    if (finalText.trim()) {
+      conversationNoSpeechRetries = 0;
+      handleMessage(finalText, { source: "voice", recognitionMs: performance.now() - recognitionStartedAt });
+    } else if (conversationNoSpeechRetries < 3) {
+      conversationNoSpeechRetries++;
+      setState("idle", "Conversation mode on. Retrying…");
+      conversationRetryTimer = setTimeout(() => startConversationListening(), 300);
+    } else {
+      setMode("tap", "Paused. Tap to continue.");
+    }
+  };
+  setState("listening", statusMessage || "Conversation mode on. Listening.", isError);
+  try {
+    recognition.start();
+  } catch {
+    if (rec === recognition) rec = null;
+    setMode("tap", "Conversation mode couldn’t start. Try typing instead.", true);
+  }
+}
+
+function scheduleStandbyRestart() {
+  if (mode !== "standby" || state === "thinking" || state === "speaking") return;
+  const now = Date.now();
+  if (!standbyRestartWindowStarted || now - standbyRestartWindowStarted > 15000) {
+    standbyRestartWindowStarted = now;
+    standbyRestartCount = 0;
+  }
+  if (standbyRestartCount >= 5) {
+    setMode("tap", "Standby stopped after repeated microphone restarts. Tap to try again.", true);
+    return;
+  }
+  standbyRestartCount++;
+  setState("idle", "Standby reconnecting…");
+  standbyRestartTimer = setTimeout(() => {
+    standbyRestartTimer = null;
+    startStandbyListening();
+  }, Math.min(250 * standbyRestartCount, 1000));
+}
+
+function stripWakeWord(text) {
+  return text.replace(WAKE_WORD_PATTERN, "").replace(/^[\s,.:;!?-]+/, "").trim();
+}
+
+function handleStandbyFailure(event, recognition) {
+  if (rec !== recognition || event.error === "no-speech" || event.error === "aborted") return;
+  standbyFailureCount++;
+  const message = recognitionErrorMessage(event.error);
+  if (
+    ["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"].includes(event.error) ||
+    standbyFailureCount >= 3
+  ) {
+    setMode("tap", `Standby stopped. ${message}`, true);
+  } else {
+    announceStatus(`Standby is having trouble. ${message}`, true);
+  }
+}
+
+function startStandbyListening(statusMessage, isError = false) {
+  if (mode !== "standby" || !SR || rec || standbyListeningForCommand || state === "thinking" || state === "speaking") return;
+  clearTimeout(standbyRestartTimer);
+  standbyRestartTimer = null;
+
+  let recognition;
+  try {
+    recognition = createRecognition(true);
+  } catch {
+    setMode("tap", "Standby couldn’t start in this browser. Tap to try again.", true);
+    return;
+  }
+  rec = recognition;
+  recognition.onresult = (event) => {
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      if (!event.results[index].isFinal) continue;
+      const transcript = event.results[index][0].transcript.trim();
+      if (!transcript) continue;
+      standbyFailureCount = 0;
+      if (!WAKE_WORD_PATTERN.test(transcript)) continue;
+
+      const command = stripWakeWord(transcript);
+      stopListening();
+      if (command) {
+        awaitingStandbyCommand = false;
+        handleMessage(command, { source: "standby" });
+      } else {
+        awaitingStandbyCommand = true;
+        void speakAndContinue("Yes?");
+      }
+      return;
+    }
+  };
+  recognition.onerror = (event) => handleStandbyFailure(event, recognition);
+  recognition.onend = () => {
+    if (rec !== recognition) return;
+    rec = null;
+    if (mode !== "standby") return;
+    scheduleStandbyRestart();
+  };
+  setState("listening", statusMessage || "Standby mode on. Say “Alice” to begin.", isError);
+  try {
+    recognition.start();
+  } catch {
+    if (rec === recognition) rec = null;
+    setMode("tap", "Standby couldn’t start in this browser. Tap to try again.", true);
+  }
+}
+
+function startStandbyCommandListening() {
+  if (mode !== "standby" || !SR || rec || state === "thinking" || state === "speaking") return;
+  awaitingStandbyCommand = false;
+  standbyListeningForCommand = true;
+
+  let recognition;
+  try {
+    recognition = createRecognition(false);
+  } catch {
+    standbyListeningForCommand = false;
+    setMode("tap", "Standby couldn’t listen for a command. Tap to try again.", true);
+    return;
+  }
+  rec = recognition;
+  recognition.onresult = (event) => {
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      if (!event.results[index].isFinal) continue;
+      const transcript = event.results[index][0].transcript.trim();
+      if (!transcript) continue;
+      const command = stripWakeWord(transcript) || transcript;
+      stopListening();
+      standbyFailureCount = 0;
+      handleMessage(command, { source: "standby" });
+      return;
+    }
+  };
+  recognition.onerror = (event) => handleStandbyFailure(event, recognition);
+  recognition.onend = () => {
+    if (rec !== recognition) return;
+    rec = null;
+    standbyListeningForCommand = false;
+    if (mode === "standby") scheduleStandbyRestart();
+  };
+  setState("listening", "Standby: listening for your command");
+  try {
+    recognition.start();
+  } catch {
+    if (rec === recognition) rec = null;
+    standbyListeningForCommand = false;
+    setMode("tap", "Standby couldn’t listen for a command. Tap to try again.", true);
+  }
+}
+
+function setMode(nextMode, announcement, isError = false) {
+  if (nextMode === mode) return;
+  if (nextMode !== "tap" && !SR) {
+    stopListening();
+    mode = "tap";
+    updateModeUI();
+    const message = `${nextMode === "standby" ? "Standby" : "Conversation"} mode isn’t supported in this browser.`;
+    if (state === "thinking" || state === "speaking") announceStatus(message, true);
+    else setState("idle", message, true);
+    return;
+  }
+
+  stopListening();
+  mode = nextMode;
+  conversationNoSpeechRetries = 0;
+  awaitingStandbyCommand = false;
+  if (nextMode !== "standby") {
+    standbyFailureCount = 0;
+    standbyRestartCount = 0;
+    standbyRestartWindowStarted = 0;
+  }
+  updateModeUI();
+  const busy = state === "thinking" || state === "speaking";
+  const message = announcement || (nextMode === "tap"
+    ? "Tap mode on."
+    : nextMode === "conversation"
+      ? "Conversation mode on."
+      : "Standby mode on.");
+  if (busy) {
+    announceStatus(message, isError);
+    return;
+  }
+  if (nextMode === "tap") {
+    setState("idle", message, isError);
+  } else if (nextMode === "conversation") {
+    startConversationListening(`${message} Listening.`, isError);
+  } else {
+    startStandbyListening("Standby mode on. Say “Alice” to begin.", isError);
+  }
+}
+
+modeButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    unlockAudio();
+    const nextMode = button.dataset.mode;
+    if (nextMode === "standby" && SR && !standbyNoticeShown) {
+      standbyNotice.hidden = false;
+      standbyNoticeShown = true;
+    }
+    setMode(nextMode);
+  });
+});
+$("#dismiss-standby-notice").addEventListener("click", () => {
+  standbyNotice.hidden = true;
+});
+
+orb.addEventListener("click", () => {
+  unlockAudio();
+  if (state === "thinking") return;
+  if (state === "listening") {
+    if (mode === "conversation") setMode("tap", "Conversation mode off.");
+    else if (mode === "standby") setMode("tap", "Standby mode off.");
+    else if (rec) {
+      try { rec.stop(); } catch { stopListening(); }
+    }
+  } else if (state === "speaking") {
+    stopSpeaking();
+    if (mode === "tap") startTapListening();
+  } else if (mode === "tap") {
+    startTapListening();
+  } else if (mode === "conversation") {
+    startConversationListening();
+  } else {
+    startStandbyListening();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (state === "speaking") stopSpeaking();
+  if (mode !== "tap") setMode("tap", "Hands-free mode off.");
+  else if (state === "listening") stopListening();
+});
+
+$("#voice").addEventListener("change", (e) => {
+  unlockAudio();
+  store.set("aliceVoice", e.target.value);
+  void speakAndContinue("Hi, I’m Alice.");
+});
+
+function sendTyped() {
+  unlockAudio();
+  const text = box.value;
+  if (!text.trim() || state === "thinking") return;
+  box.value = "";
+  box.style.height = "";
+  updateControls();
+  handleMessage(text, { source: "typed" });
+}
+
+box.addEventListener("input", () => {
+  box.style.height = "auto";
+  box.style.height = `${Math.min(box.scrollHeight, 180)}px`;
+  updateControls();
+});
+sendButton.addEventListener("click", sendTyped);
+box.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendTyped();
+  }
+});
+
+document.querySelectorAll("[data-prompt]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (state !== "thinking") {
+      unlockAudio();
+      handleMessage(button.dataset.prompt, { source: "suggestion" });
+    }
+  });
+});
+
+$("#new-chat").addEventListener("click", () => {
+  if (activeRequest) {
+    activeRequest.abort();
+    activeRequest = null;
+  }
+  stopListening();
+  stopSpeaking();
+  streamInFlight = false;
+  clearHistory();
+  pendingItem = null;
+  editingDraft = false;
+  removeDraftCard();
+  log.replaceChildren();
+  voiceLog.replaceChildren();
+  captionEl.textContent = "";
+  welcome.hidden = false;
+  box.value = "";
+  box.style.height = "";
+  setState("idle");
+  if (currentView === "text") box.focus();
+  if (mode === "conversation") startConversationListening();
+  else if (mode === "standby") startStandbyListening();
+});
+
+/* ---------- particle orb ---------- */
+// A sphere of dots that breathes while idle, opens up while listening,
+// tightens while thinking and swells while Alice speaks.
+const orbCanvas = $("#orb-canvas");
+const orbCtx = orbCanvas && typeof orbCanvas.getContext === "function" ? orbCanvas.getContext("2d") : null;
+const ORB_PRESETS = {
+  idle: { spin: 0.1, radius: 0.4, jitter: 0.016, glow: 0.22, converge: 0 },
+  listening: { spin: 0.2, radius: 0.44, jitter: 0.032, glow: 0.46, converge: 0 },
+  thinking: { spin: 0.62, radius: 0.33, jitter: 0.022, glow: 0.32, converge: 0.62 },
+  speaking: { spin: 0.24, radius: 0.46, jitter: 0.046, glow: 0.6, converge: 0 },
+};
+
+if (orbCanvas && orbCtx) {
+  const COUNT = 820;
+  const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+  const particles = [];
+  for (let index = 0; index < COUNT; index++) {
+    const y = 1 - (index / (COUNT - 1)) * 2;
+    const ring = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = GOLDEN * index;
+    particles.push({
+      x: Math.cos(theta) * ring,
+      y,
+      z: Math.sin(theta) * ring,
+      phase: Math.random() * Math.PI * 2,
+      speed: 0.55 + Math.random() * 0.9,
+      spark: Math.random() > 0.93,
+    });
+  }
+
+  const visual = { spin: 0.1, radius: 0.4, jitter: 0.016, glow: 0.22, converge: 0 };
+  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let width = 0, height = 0, angle = 0, lastFrame = 0, frameId = 0;
+
+  function resizeOrb() {
+    const rect = orbCanvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = Math.max(1, Math.round(rect.width));
+    height = Math.max(1, Math.round(rect.height));
+    orbCanvas.width = Math.round(width * dpr);
+    orbCanvas.height = Math.round(height * dpr);
+    orbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawOrb(performance.now());
+  }
+
+  function drawOrb(now) {
+    if (!width || !height) return;
+    const cx = width / 2;
+    const cy = height / 2;
+    const base = Math.min(width, height) / 2;
+    orbCtx.clearRect(0, 0, width, height);
+    orbCtx.globalCompositeOperation = "lighter";
+
+    const pulse = 0.9 + 0.1 * Math.sin(now * 0.0012);
+    const glowRadius = Math.max(1, base * 0.66 * pulse);
+    const glow = orbCtx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+    glow.addColorStop(0, `rgba(120, 240, 255, ${0.14 + visual.glow * 0.26})`);
+    glow.addColorStop(0.42, `rgba(58, 196, 232, ${0.05 + visual.glow * 0.12})`);
+    glow.addColorStop(1, "rgba(8, 34, 58, 0)");
+    orbCtx.fillStyle = glow;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+    orbCtx.fill();
+
+    const tilt = 0.34;
+    const cosTilt = Math.cos(tilt);
+    const sinTilt = Math.sin(tilt);
+    const radius = base * visual.radius * (1 - visual.converge * 0.1);
+
+    for (const particle of particles) {
+      const wobble = 1 + visual.jitter * Math.sin(now * 0.0017 * particle.speed + particle.phase);
+      const spinAngle = angle * (0.55 + particle.speed * 0.5);
+      const cosA = Math.cos(spinAngle);
+      const sinA = Math.sin(spinAngle);
+      const x1 = particle.x * cosA + particle.z * sinA;
+      const z1 = -particle.x * sinA + particle.z * cosA;
+      const y2 = particle.y * cosTilt - z1 * sinTilt;
+      const z2 = particle.y * sinTilt + z1 * cosTilt;
+      const depth = (z2 + 1) / 2;
+      const scale = radius * wobble;
+
+      const px = cx + x1 * scale;
+      const py = cy + y2 * scale * 0.97;
+      const alpha = Math.min(0.95, 0.08 + depth * 0.44 + visual.glow * 0.2);
+      const dotScale = Math.max(0.8, base / 210);
+      const size = (0.55 + depth * 1.45 + visual.glow * 0.35) * dotScale;
+
+      orbCtx.fillStyle = particle.spark
+        ? `rgba(233, 252, 255, ${Math.min(0.98, alpha + 0.28)})`
+        : `rgba(96, 226, 255, ${alpha})`;
+      orbCtx.beginPath();
+      orbCtx.arc(px, py, size * 0.5, 0, Math.PI * 2);
+      orbCtx.fill();
+    }
+
+    orbCtx.globalCompositeOperation = "source-over";
+  }
+
+  function orbFrame(now) {
+    frameId = requestAnimationFrame(orbFrame);
+    if (document.hidden) {
+      lastFrame = now;
+      return;
+    }
+    const delta = Math.min(64, now - (lastFrame || now));
+    lastFrame = now;
+
+    const preset = ORB_PRESETS[orb.dataset.state] || ORB_PRESETS.idle;
+    const blend = 1 - Math.pow(0.0015, delta / 1000);
+    for (const key of ["spin", "radius", "jitter", "glow", "converge"]) {
+      visual[key] += (preset[key] - visual[key]) * blend;
+    }
+    angle += (visual.spin * delta) / 1000;
+    drawOrb(now);
+  }
+
+  resizeOrb();
+  if (typeof ResizeObserver === "function") new ResizeObserver(resizeOrb).observe(orbCanvas);
+  else window.addEventListener("resize", resizeOrb);
+  if (reduceMotion) drawOrb(performance.now());
+  else frameId = requestAnimationFrame(orbFrame);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      cancelAnimationFrame(frameId);
+      frameId = 0;
+    } else if (!reduceMotion && !frameId) {
+      lastFrame = 0;
+      frameId = requestAnimationFrame(orbFrame);
+    }
+  });
+
+  orbCanvas.addEventListener("click", () => orb.click());
+}

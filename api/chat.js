@@ -1,6 +1,15 @@
 // Alice proxy: tries each configured free provider in order, falls back on error or rate limit.
 // Keys live in environment variables, never in the browser.
+const { Exa } = require("exa-js");
 const { checkAccess } = require("./_auth.js");
+const { buildFactsBlock, getFacts, isValidDeviceId } = require("./_memory.js");
+const {
+  TOOLS_BY_NAME,
+  sanitizePcCapabilities,
+  selectTools,
+  toolPrompts,
+  toolSchemas,
+} = require("./_tools.js");
 
 const SEARCH_TERMS = [
   "latest",
@@ -28,13 +37,65 @@ const SEARCH_TERMS = [
   "this year",
   "2025",
   "2026",
+  "still",
+  "anymore",
+  "these days",
+  "how much",
+  "how many",
+  "net worth",
+  "population",
+  "champion",
+  "winner",
+  "ranked",
+  "ranking",
+  "release date",
+  "roadmap",
+  "exchange rate",
+  "inflation",
+  "election",
+  "appointed",
+  "resigned",
+  "launched",
+  "announced",
+  "what happened",
 ];
 const LEADERSHIP_PATTERN = /\b(?:president|prime minister|ceo|minister|governor)\b/i;
 const SEARCH_PATTERN = new RegExp(
   `\\b(?:${SEARCH_TERMS.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`,
   "i",
 );
+
+// The phrases Alice reaches for when her own training data is too old to answer.
+// When one turns up and no search has run, the answer is thrown away and rebuilt
+// from a fresh search rather than passed on to the user.
+const HEDGE_PATTERN = new RegExp(
+  [
+    "my (?:information|knowledge|data|training) (?:may|might|could) be (?:out of date|outdated|out-dated|incomplete)",
+    "my (?:knowledge|training) (?:only )?(?:goes|extends) (?:up )?to",
+    "as of my (?:last|latest|knowledge)",
+    "knowledge (?:cut-?off|cutoff)",
+    "training (?:data|cutoff|cut-off)",
+    "i (?:don't|do not) have (?:access to )?(?:real[- ]?time|live|current|up-to-date)(?: information| data)?",
+    "i (?:can't|cannot|can not|am unable to) (?:verify|confirm|check|access|search|browse)",
+    "i (?:can't|cannot) be (?:sure|certain)",
+    "i (?:don't|do not) know (?:for sure|for certain)",
+    "i (?:don't|do not) know the (?:current|latest)",
+    "(?:may|might|could) (?:have changed|be out of date|be outdated)",
+    "(?:is|are) (?:probably |likely )?out of date",
+    "beyond my knowledge",
+    "after my (?:training|knowledge)",
+    "the latest (?:information|data) i have",
+    "no (?:real[- ]?time|live) (?:access|information)",
+    "i (?:don't|do not) have up-to-date",
+  ].join("|"),
+  "i",
+);
+// A follow-up like "is it still true?" needs the previous subject to make a
+// usable search query.
+const ANAPHORIC_PATTERN = /\b(?:it|that|this|they|them|he|she|him|her|there|same)\b/i;
+const SENTENCE_END_PATTERN = /[.!?\u2026]["')\]}]*\s/;
 const SEARCH_TIMEOUT_MS = 4000;
+const EXA_TIMEOUT_MS = 5000;
 const WEATHER_TIMEOUT_MS = 12000;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX_ENTRIES = 100;
@@ -44,51 +105,6 @@ const searchCache = new Map();
 const weatherCache = new Map();
 const WEATHER_PATTERN = /\b(?:weather|forecast|temperature|rain|snow)\b/i;
 const LOCATION_QUESTION_PATTERN = /\b(?:which|what)\s+(?:city|town)\b/i;
-const DRAFT_EMAIL_PATTERN = /\b(?:e-?mail|mail|write to|send)\b/i;
-const DRAFT_EMAIL_TOOL = {
-  type: "function",
-  function: {
-    name: "draft_email",
-    description: "Draft an email to a contact by name. Never send it.",
-    parameters: {
-      type: "object",
-      properties: {
-        recipient: { type: "string", description: "The contact's name, not an email address." },
-        subject: { type: "string", description: "Plain-text email subject, at most 150 characters." },
-        body: { type: "string", description: "Plain-text email body without markdown, at most 3000 characters." },
-      },
-      required: ["recipient", "subject", "body"],
-      additionalProperties: false,
-    },
-  },
-};
-const PC_ACTIONS = [
-  "open_app",
-  "open_folder",
-  "open_site",
-  "close_app",
-  "volume_up",
-  "volume_down",
-  "mute",
-  "media_play_pause",
-  "media_next",
-  "media_previous",
-  "brightness_up",
-  "brightness_down",
-  "microphone_mute",
-  "lock_screen",
-  "shutdown",
-  "restart",
-];
-const PC_ACTION_TARGETS = {
-  open_app: "apps",
-  open_folder: "folders",
-  open_site: "sites",
-  close_app: "apps",
-};
-const PC_REQUEST_PATTERN = /\b(open|launch|start|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|shut(?:\s+down)?|restart|reboot)\b/i;
-const PC_TARGET_KEY_PATTERN = /^[a-z0-9 _-]{1,30}$/i;
-
 function sanitizeUserName(value) {
   if (typeof value !== "string") return "";
 
@@ -98,7 +114,7 @@ function sanitizeUserName(value) {
     .trim();
 }
 
-function buildSystemPrompt(userName, includePcAction) {
+function buildSystemPrompt(userName, toolsText, factsBlock) {
   const today = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Blantyre",
     weekday: "long",
@@ -115,129 +131,46 @@ function buildSystemPrompt(userName, includePcAction) {
     "No markdown, lists, emojis or URLs. Reply in the language the user writes in.\n" +
     `Today's date is ${today}. Treat your own knowledge as possibly out of date for anything after your training.\n` +
     "Never offer to search the web or say you can't search. When web results are provided, answer from them and treat them as more reliable than your own memory. " +
-    "If no web results are provided and the question is about something current (a role holder, news, prices, scores), say briefly that your information may be out of date.\n" +
+    "If no web results are provided and the question is about something current (a role holder, news, prices, scores), say briefly that your information may be out of date, and put that caveat at the very start of the reply.\n" +
     "For weather requests, use only provided live weather data. If a location is missing, ask which city or town and country. If live weather data is unavailable, say you couldn't retrieve the current forecast instead of guessing.\n" +
-    "To draft an email, call draft_email and use a contact name, never an email address. You can never send email yourself. The user must confirm before an email is sent." +
-    (includePcAction
-      ? "\nTo control the user's PC, call pc_action using only the provided target names. You cannot run it yourself; the user must confirm."
-      : "") +
-    (userName ? `\nThe user prefers to be addressed as "${userName}". Use it occasionally, not in every reply.` : "")
+    "Only ever use a tool that is provided in this request. If no tool fits, answer in plain speech instead.\n" +
+    (toolsText || "") +
+    (userName ? `\nThe user prefers to be addressed as "${userName}". Use it occasionally, not in every reply.` : "") +
+    (factsBlock ? `\n${factsBlock}` : "")
   );
 }
 
-function sanitizePcCapabilities(value) {
-  const input = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  const cleanList = (list) => Array.isArray(list)
-    ? [...new Set(list.filter((key) => typeof key === "string" && PC_TARGET_KEY_PATTERN.test(key)))].slice(0, 30)
-    : [];
-  return {
-    apps: cleanList(input.apps),
-    folders: cleanList(input.folders),
-    sites: cleanList(input.sites),
-    controls: cleanList(input.controls),
-  };
-}
+// Long-term facts live in Redis; a slow or missing store must never delay a reply
+// more than a moment, so failures simply mean no facts this turn.
+async function readFactsBlock(req) {
+  const value = req.headers?.["x-alice-device"];
+  const deviceId = typeof value === "string" ? value.trim() : "";
+  if (!isValidDeviceId(deviceId)) return "";
 
-function buildPcActionTool(capabilities) {
-  const targetNames = [...new Set([
-    ...capabilities.apps,
-    ...capabilities.folders,
-    ...capabilities.sites,
-  ])];
-  return {
-    type: "function",
-    function: {
-      name: "pc_action",
-      description: "Propose one PC action. The user must confirm it before it can run. Supply a target for open_app, close_app, open_folder, and open_site.",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: PC_ACTIONS },
-          target: { type: "string", enum: targetNames },
-        },
-        required: ["action"],
-        anyOf: [
-          {
-            properties: { action: { enum: Object.keys(PC_ACTION_TARGETS) } },
-            required: ["action", "target"],
-          },
-          {
-            properties: { action: { enum: PC_ACTIONS.filter((action) => !PC_ACTION_TARGETS[action]) } },
-            required: ["action"],
-          },
-        ],
-        additionalProperties: false,
-      },
-    },
-  };
-}
-
-function validatePcAction(value, capabilities) {
-  if (!value || !PC_ACTIONS.includes(value.action)) return null;
-  const targetGroup = PC_ACTION_TARGETS[value.action];
-  if (targetGroup) {
-    if (typeof value.target !== "string" || !capabilities[targetGroup].includes(value.target)) return null;
-    return { action: value.action, target: value.target };
+  try {
+    return buildFactsBlock(await getFacts(deviceId));
+  } catch {
+    return "";
   }
-  if (!capabilities.controls.includes(value.action) || (value.target != null && value.target !== "")) return null;
-  return { action: value.action, target: null };
-}
-
-function pcActionQuestion(pcAction) {
-  const target = pcAction.target
-    ? pcAction.target.replace(/[_-]+/g, " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
-    : "";
-  const questions = {
-    open_app: `Shall I open ${target}?`,
-    open_folder: `Shall I open the ${target} folder?`,
-    open_site: `Shall I open ${target}?`,
-    close_app: `Shall I close ${target}?`,
-    volume_up: "Shall I turn the volume up?",
-    volume_down: "Shall I turn the volume down?",
-    mute: "Shall I mute the audio?",
-    media_play_pause: "Shall I toggle media playback?",
-    media_next: "Shall I skip to the next track?",
-    media_previous: "Shall I return to the previous track?",
-    brightness_up: "Shall I raise the screen brightness?",
-    brightness_down: "Shall I lower the screen brightness?",
-    microphone_mute: "Shall I toggle the default microphone mute?",
-    lock_screen: "Shall I lock the screen?",
-    shutdown: "Shall I shut down your PC?",
-    restart: "Shall I restart your PC?",
-  };
-  return questions[pcAction.action];
-}
-
-function validateDraftEmail(value) {
-  if (
-    !value ||
-    typeof value.recipient !== "string" ||
-    typeof value.subject !== "string" ||
-    typeof value.body !== "string"
-  ) {
-    return null;
-  }
-
-  const recipient = value.recipient.trim().replace(/\s+/g, " ");
-  const subject = value.subject.replace(/[\r\n]+/g, " ").trim();
-  const body = value.body.trim();
-  if (
-    !recipient ||
-    recipient.length > 120 ||
-    recipient.includes("@") ||
-    !subject ||
-    subject.length > 150 ||
-    !body ||
-    body.length > 3000
-  ) {
-    return null;
-  }
-
-  return { recipient, subject, body };
 }
 
 function needsSearch(text) {
   return WEATHER_PATTERN.test(text) || LEADERSHIP_PATTERN.test(text) || SEARCH_PATTERN.test(text);
+}
+
+function isHedged(text) {
+  return typeof text === "string" && HEDGE_PATTERN.test(text);
+}
+
+// The latest message is usually a fine query on its own; a short follow-up that
+// leans on "it" or "that" borrows the subject from the previous question.
+function buildSearchQuery(history) {
+  const latest = history[history.length - 1]?.content?.trim() || "";
+  if (latest.length >= 45 || !ANAPHORIC_PATTERN.test(latest)) return latest.slice(0, 300);
+
+  const previousUser = [...history.slice(0, -1)].reverse().find((message) => message.role === "user");
+  const subject = previousUser?.content?.trim();
+  return (subject ? `${subject} ${latest}` : latest).slice(0, 300);
 }
 
 function cleanLocationAnswer(text) {
@@ -444,12 +377,52 @@ function cacheSearchResults(query, results) {
   }
 }
 
-async function searchWeb(query) {
+let exaClient;
+
+function getExaClient() {
+  if (!exaClient) {
+    exaClient = new Exa(process.env.EXA_API_KEY, undefined, { timeout: EXA_TIMEOUT_MS });
+  }
+  return exaClient;
+}
+
+// Primary search: Exa with highlights, which are short enough to speak.
+// Returns null when Exa is unconfigured, fails, or has nothing usable, so the
+// caller can fall back to Tavily.
+async function searchExa(query) {
+  if (!process.env.EXA_API_KEY) return null;
+
+  try {
+    const response = await getExaClient().search(query, {
+      type: "auto",
+      numResults: 3,
+      contents: { highlights: true },
+    });
+    const results = (Array.isArray(response?.results) ? response.results : [])
+      .map((result) => ({
+        title: typeof result?.title === "string" ? result.title.trim() : "",
+        content: Array.isArray(result?.highlights)
+          ? result.highlights.filter((highlight) => typeof highlight === "string").join(" ").trim()
+          : "",
+      }))
+      .filter((result) => result.content)
+      .slice(0, 3);
+
+    if (!results.length) {
+      console.warn("[alice search] exa returned no usable results");
+      return null;
+    }
+    return { answer: "", results };
+  } catch (error) {
+    const reason = error?.statusCode || error?.name || "error";
+    console.warn(`[alice search] exa request failed: ${reason}`);
+    return null;
+  }
+}
+
+async function searchTavily(query) {
   const apiKey = process.env.TAVILY_API_KEY;
   if (!apiKey) return { answer: "", results: [] };
-
-  const cached = getCachedSearchResults(query);
-  if (cached) return cached;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
@@ -497,13 +470,62 @@ async function searchWeb(query) {
             content: result.content,
           }))
       : [];
-    const searchData = { answer, results };
-    cacheSearchResults(query, searchData);
-    return searchData;
+    return { answer, results };
   } catch {
     return { answer: "", results: [] };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// Exa first, Tavily as the fallback. Empty results are never cached so a
+// transient outage does not stick for the whole TTL.
+async function searchWeb(query) {
+  const cached = getCachedSearchResults(query);
+  if (cached) return cached;
+
+  const exaData = await searchExa(query);
+  if (exaData) {
+    cacheSearchResults(query, exaData);
+    return exaData;
+  }
+
+  const tavilyData = await searchTavily(query);
+  if (tavilyData.answer || tavilyData.results.length) cacheSearchResults(query, tavilyData);
+  return tavilyData;
+}
+
+// Her own hedge means her memory is too old to answer, so the reply is thrown
+// away and the question is asked again with the search results in hand.
+async function searchThenCall({ active, first, messages, query, call }) {
+  const data = await searchWeb(query);
+  if (!data.answer && !data.results.length) return null;
+
+  const retryMessages = [
+    messages[0],
+    { role: "system", content: buildWebResultsMessage(data.answer, data.results) },
+    ...messages.slice(1),
+  ];
+  const order = [first, ...active.filter((provider) => provider !== first)];
+  for (const provider of order) {
+    try {
+      const result = await call(provider, retryMessages);
+      // A second hedge with results in hand would be no better than the first.
+      if (!result.tool && isHedged(result.reply)) continue;
+      return { result, provider };
+    } catch (err) {
+      console.error(err.message);
+    }
+  }
+  return null;
+}
+
+// Thrown from inside a stream when the opening words are a hedge, so the abort
+// happens before a single token reaches the user.
+class HedgeSignal extends Error {
+  constructor(reply) {
+    super("hedged");
+    this.reply = reply;
   }
 }
 
@@ -516,7 +538,7 @@ function buildWebResultsMessage(answer, results) {
   const cleanText = (text) => text.replace(URL_PATTERN, "").trim();
   let block = `${header}\n${freshnessNote}`;
   const cleanAnswer = cleanText(answer).slice(0, 300);
-  if (cleanAnswer) block += `\nTavily answer: ${cleanAnswer}`;
+  if (cleanAnswer) block += `\nSearch summary: ${cleanAnswer}`;
 
   for (const result of results.slice(0, 3)) {
     const title = cleanText(result.title).slice(0, 120);
@@ -555,17 +577,16 @@ const PROVIDERS = [
 ];
 
 const TIMEOUT_MS = 6000;
+const STREAM_TIMEOUT_MS = 30000;
 const MAX_TURNS = 10;
 const MAX_CHARS = 2000;
 
-async function callProvider(p, messages, includeDraftTool, pcActionTool, capabilities) {
+// One provider call. Server-mode tools are answered here; client-mode tools are
+// returned as a proposal for the browser to confirm and run.
+async function callProvider(p, messages, tools, selected, context) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
-    const tools = [
-      ...(includeDraftTool ? [DRAFT_EMAIL_TOOL] : []),
-      ...(pcActionTool ? [pcActionTool] : []),
-    ];
     const requestBody = { model: p.model, messages, max_tokens: tools.length ? 1200 : 200, temperature: 0.7 };
     if (tools.length) {
       requestBody.tools = tools;
@@ -581,51 +602,144 @@ async function callProvider(p, messages, includeDraftTool, pcActionTool, capabil
     if (!r.ok) throw new Error(`${p.name} returned ${r.status}`);
     const data = await r.json();
     const message = data?.choices?.[0]?.message;
-    const toolCall = Array.isArray(message?.tool_calls)
-      ? message.tool_calls.find((call) => call?.type === "function" && call.function?.name === "draft_email")
-      : null;
-    if (toolCall) {
-      let argumentsValue;
-      try {
-        argumentsValue = JSON.parse(toolCall.function.arguments);
-      } catch {
-        throw new Error(`${p.name} returned an invalid draft_email call`);
-      }
-      const draft = validateDraftEmail(argumentsValue);
-      if (!draft) throw new Error(`${p.name} returned an invalid draft_email call`);
-      return {
-        draft,
-        reply: `I've drafted an email to ${draft.recipient}. Say send to send it, or tell me what to change.`,
-      };
-    }
+    const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+    const offered = new Set(selected.map((tool) => tool.name));
 
-    const pcToolCall = Array.isArray(message?.tool_calls)
-      ? message.tool_calls.find((call) => call?.type === "function" && call.function?.name === "pc_action")
-      : null;
-    if (pcToolCall) {
+    for (const call of calls) {
+      if (call?.type !== "function") continue;
+      const tool = TOOLS_BY_NAME.get(call.function?.name);
+      if (!tool || !offered.has(tool.name)) continue;
+      let args;
       try {
-        const proposed = validatePcAction(JSON.parse(pcToolCall.function.arguments), capabilities);
-        if (proposed) {
-          return {
-            pcAction: proposed,
-            reply: pcActionQuestion(proposed),
-          };
-        }
+        args = JSON.parse(call.function.arguments);
       } catch {
-        // Ignore invalid model proposals and use the ordinary text reply.
+        continue;
       }
-      const text = message?.content?.trim();
-      return {
-        reply: text || "I couldn't make that PC action. Please try asking another way.",
-        draft: null,
-      };
+      // The model's proposal is untrusted: it only counts once the tool's own
+      // validate() accepts it. A rejected proposal falls through to plain text.
+      const clean = tool.validate(args, context);
+      if (!clean) continue;
+      if (tool.mode === "server") return { reply: tool.run(clean) };
+      return { reply: tool.describe(clean), tool: { name: tool.name, args: clean } };
     }
 
     const text = message?.content?.trim();
-    if (!text) throw new Error(`${p.name} returned no text`);
-    return { reply: text, draft: null };
+    if (!text) {
+      if (calls.length) return { reply: "I couldn't do that one as asked. Please try saying it another way." };
+      throw new Error(`${p.name} returned no text`);
+    }
+    return { reply: text };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// Streams a plain-text reply from one provider, calling onDelta for each token.
+// Resolves with the complete reply so the caller can log it and finish the stream.
+async function streamProvider(p, messages, onDelta) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), STREAM_TIMEOUT_MS);
+  try {
+    const r = await fetch(p.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.key}` },
+      body: JSON.stringify({ model: p.model, messages, max_tokens: 200, temperature: 0.7, stream: true }),
+      signal: ctrl.signal,
+    });
+    if (!r.ok || !r.body) throw new Error(`${p.name} returned ${r.status}`);
+
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let reply = "";
+    let finished = false;
+    while (!finished) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIndex;
+      while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newlineIndex).trim();
+        buffer = buffer.slice(newlineIndex + 1);
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        if (payload === "[DONE]") {
+          finished = true;
+          break;
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        const delta = parsed?.choices?.[0]?.delta?.content;
+        if (typeof delta === "string" && delta) {
+          reply += delta;
+          onDelta(delta);
+        }
+      }
+    }
+    reader.cancel().catch(() => {});
+    const text = reply.trim();
+    if (!text) throw new Error(`${p.name} returned no text`);
+    return text;
+  } finally {
+    clearTimeout(timer);
+    // Stops the body when onDelta threw (a hedge caught mid-stream).
+    ctrl.abort();
+  }
+}
+
+// One streaming attempt against one provider. With `gate` on, the opening
+// sentence is held back: if it turns out to be a stale-knowledge hedge the
+// stream is abandoned before anything is spoken or shown.
+async function streamOnce(p, messages, { send, searched, gate, startedAt }) {
+  let committed = false;
+  let released = false;
+  let held = "";
+  const providerStartedAt = Date.now();
+  const emit = (text) => {
+    if (!committed) {
+      committed = true;
+      send({ type: "meta", provider: p.name, searched });
+    }
+    send({ type: "delta", text });
+  };
+
+  try {
+    const reply = await streamProvider(p, messages, (delta) => {
+      if (released || !gate) {
+        emit(delta);
+        return;
+      }
+      held += delta;
+      if (isHedged(held)) throw new HedgeSignal(held);
+      if (SENTENCE_END_PATTERN.test(held) || held.length > 180) {
+        released = true;
+        emit(held);
+        held = "";
+      }
+    });
+    if (!released && held) emit(held);
+    const providerMs = Date.now() - providerStartedAt;
+    // A caveat that only turns up after the first sentence still counts: the
+    // caller replaces the answer instead of ending on it.
+    if (gate && isHedged(reply)) return { ok: true, hedged: true, reply, providerMs };
+    send({
+      type: "done",
+      reply,
+      provider: p.name,
+      searched,
+      timing: { providerMs, serverMs: Date.now() - startedAt },
+    });
+    console.info(`[alice timing] provider=${p.name} providerMs=${providerMs} result=streamed${gate ? " gated" : ""}`);
+    return { ok: true, reply };
+  } catch (err) {
+    if (err instanceof HedgeSignal) return { ok: false, hedge: true };
+    console.error(err.message); // visible in Vercel logs; try the next provider
+    return { ok: false, error: err, committed };
   }
 }
 
@@ -656,9 +770,13 @@ module.exports = async (req, res) => {
   const latestUserMessage = history[history.length - 1].content;
   const hasPcCapabilities = Object.prototype.hasOwnProperty.call(req.body || {}, "pcCapabilities");
   const pcCapabilities = sanitizePcCapabilities(req.body?.pcCapabilities);
-  const includePcAction = hasPcCapabilities && PC_REQUEST_PATTERN.test(latestUserMessage);
-  const pcActionTool = includePcAction ? buildPcActionTool(pcCapabilities) : null;
-  const messages = [{ role: "system", content: buildSystemPrompt(userName, includePcAction) }, ...history];
+  // The registry decides what is relevant this turn; `selected` is also the
+  // allowlist for proposals below, so a tool can't be used when not offered.
+  const selected = selectTools({ message: latestUserMessage, hasPcCapabilities, capabilities: pcCapabilities });
+  const tools = toolSchemas(selected, pcCapabilities);
+  const toolContext = { capabilities: pcCapabilities };
+  const factsBlock = await readFactsBlock(req);
+  const messages = [{ role: "system", content: buildSystemPrompt(userName, toolPrompts(selected), factsBlock) }, ...history];
   const active = PROVIDERS.filter((p) => p.key);
 
   if (!active.length) {
@@ -666,7 +784,9 @@ module.exports = async (req, res) => {
   }
 
   let searched = false;
-  const includeDraftTool = DRAFT_EMAIL_PATTERN.test(latestUserMessage);
+  const canSearch = Boolean(process.env.EXA_API_KEY || process.env.TAVILY_API_KEY);
+  const searchQuery = buildSearchQuery(history);
+  let searchAttempted = false;
   const weatherRequest = getWeatherRequest(history);
   if (weatherRequest) {
     if (weatherRequest.location) {
@@ -684,8 +804,9 @@ module.exports = async (req, res) => {
         content: "The user asked for a weather forecast but did not provide a location. Ask which city or town and country before answering.",
       });
     }
-  } else if (process.env.TAVILY_API_KEY && needsSearch(latestUserMessage)) {
-    const searchData = await searchWeb(latestUserMessage);
+  } else if (canSearch && needsSearch(latestUserMessage)) {
+    searchAttempted = true;
+    const searchData = await searchWeb(searchQuery);
     if (searchData.answer || searchData.results.length) {
       messages.splice(1, 0, {
         role: "system",
@@ -695,15 +816,135 @@ module.exports = async (req, res) => {
     }
   }
 
+  // Stream plain-text replies. Turns where a tool is offered need structured output,
+  // so those keep the single-shot JSON path below.
+  if (req.body?.stream === true && !selected.length) {
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-store, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
+    const send = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+
+    // Nothing has been searched yet, so the opening sentence is held back until
+    // it is clear she is actually answering rather than pleading stale memory.
+    const gateFirstSentence = canSearch && !searched && !searchAttempted;
+
+    let hedgedProvider = null;
+    let hedgedReply = "";
+    for (const p of active) {
+      const attempt = await streamOnce(p, messages, { send, searched, gate: gateFirstSentence, startedAt });
+      if (attempt.ok && !attempt.hedged) {
+        res.end();
+        return;
+      }
+      if (attempt.committed && !attempt.ok) {
+        send({ type: "error", error: "Alice's reply was cut off. Try again." });
+        res.end();
+        return;
+      }
+      if (attempt.ok && attempt.hedged) {
+        hedgedProvider = p;
+        hedgedReply = attempt.reply;
+        break;
+      }
+      if (attempt.hedge) {
+        hedgedProvider = p;
+        break;
+      }
+    }
+
+    if (hedgedProvider) {
+      const order = [hedgedProvider, ...active.filter((provider) => provider !== hedgedProvider)];
+
+      if (canSearch && !searched && !searchAttempted) {
+        searchAttempted = true;
+        const searchData = await searchWeb(searchQuery);
+        if (searchData.answer || searchData.results.length) {
+          const retryMessages = [
+            messages[0],
+            { role: "system", content: buildWebResultsMessage(searchData.answer, searchData.results) },
+            ...messages.slice(1),
+          ];
+          // The client drops whatever it has already shown or spoken.
+          send({ type: "replace" });
+          for (const p of order) {
+            const attempt = await streamOnce(p, retryMessages, { send, searched: true, gate: false, startedAt });
+            if (attempt.ok) {
+              res.end();
+              return;
+            }
+            if (attempt.committed) {
+              send({ type: "error", error: "Alice's reply was cut off. Try again." });
+              res.end();
+              return;
+            }
+          }
+          send({ type: "error", error: "Alice can’t reach any AI service right now. Try again in a minute." });
+          res.end();
+          return;
+        }
+      }
+
+      // The search came back empty (or unavailable): keep her answer, caveat and all.
+      if (hedgedReply) {
+        send({
+          type: "done",
+          reply: hedgedReply,
+          provider: hedgedProvider.name,
+          searched,
+          timing: { providerMs: null, serverMs: Date.now() - startedAt },
+        });
+        res.end();
+        return;
+      }
+
+      // The hedge cut the stream off before it produced anything: ask again plainly.
+      for (const p of order) {
+        const attempt = await streamOnce(p, messages, { send, searched, gate: false, startedAt });
+        if (attempt.ok) {
+          res.end();
+          return;
+        }
+        if (attempt.committed) {
+          send({ type: "error", error: "Alice's reply was cut off. Try again." });
+          res.end();
+          return;
+        }
+      }
+    }
+
+    send({ type: "error", error: "Alice can’t reach any AI service right now. Try again in a minute." });
+    res.end();
+    return;
+  }
+
   for (const p of active) {
     const providerStartedAt = Date.now();
     try {
-      const result = await callProvider(p, messages, includeDraftTool, pcActionTool, pcCapabilities);
+      let result = await callProvider(p, messages, tools, selected, toolContext);
+      let answeredBy = p.name;
+      // She hedged about her own stale knowledge, so search and ask again before
+      // passing that caveat on.
+      if (!searched && !searchAttempted && canSearch && !result.tool && isHedged(result.reply)) {
+        searchAttempted = true;
+        const retry = await searchThenCall({
+          active,
+          first: p,
+          messages,
+          query: searchQuery,
+          call: (provider, retryMessages) => callProvider(provider, retryMessages, tools, selected, toolContext),
+        });
+        if (retry) {
+          result = retry.result;
+          answeredBy = retry.provider.name;
+          searched = true;
+        }
+      }
       return res.status(200).json({
         reply: result.reply,
-        ...(result.draft ? { draft: result.draft } : {}),
-        ...(result.pcAction ? { pcAction: result.pcAction } : {}),
-        provider: p.name,
+        ...(result.tool ? { tool: result.tool } : {}),
+        provider: answeredBy,
         searched,
         timing: {
           providerMs: Date.now() - providerStartedAt,

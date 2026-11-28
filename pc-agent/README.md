@@ -18,9 +18,16 @@ The helper is a plain Node.js 18+ local server with no npm dependencies. It runs
 The token file is created with restrictive permissions where the operating system supports them. It is ignored by Git. On later runs, read the token from `token.txt`; the helper does not print it again.
 
 ## Allowed actions and targets
-Edit `actions.json` to configure the app executable paths, folder paths, website URLs, and enabled controls. Restart the helper after editing this file. Alice receives only the configured key names, never the configured paths or URLs. A request can name only a key from the matching group in this file. The helper does not provide arbitrary command execution, file access, typing, screenshots, or sleep actions.
+Edit `actions.json` to configure the app executable paths, folder paths, website URLs, and enabled controls. Restart the helper after editing this file. Alice receives only the configured key names, never the configured paths or URLs. A request can name only a key from the matching group in this file. The helper does not provide arbitrary command execution, file access, or screenshots.
 
 The helper can also adjust brightness on Windows devices that expose the standard WMI brightness interface, toggle mute on the default microphone, and ask Windows to close a configured app. Brightness controls may not work with external monitors. Microphone mute affects the default capture device.
+
+### Typing, clipboard and window controls
+- `type_text` types the confirmed text into whichever window has focus. Letters, digits and ordinary punctuation are sent one character at a time; `+ ^ % ~ ( ) { } [ ]` are escaped, and newlines and tabs become Enter and Tab presses. Because it is real typing, it goes wherever your cursor is: check which window is in front before confirming.
+- `clipboard_copy` replaces the clipboard with the confirmed text, discarding whatever was on it. `clipboard_paste` presses Ctrl+V in the focused window and cannot itself read the clipboard.
+- `switch_window` sends Alt+Tab, `close_window` sends Alt+F4 to the focused window (which may prompt to save), and `minimize_all` sends Win+D.
+- Text actions are limited to 500 characters and only those two actions accept text at all. The text itself is never written to `audit.log`, never reaches Alice's cloud API, and is not stored anywhere by the helper.
+- Every action still appears as a confirmation card in Alice showing the exact action and, for text, the exact text, before anything runs. Remove `type_text`, `clipboard_copy` or `clipboard_paste` from `controls` in `actions.json` if you would rather Alice could not propose them.
 
 **Shutdown and restart are disruptive.** After the normal confirmation card, Alice requires another confirmation: say the exact phrase **“confirm shutdown”** or **“confirm restart”**, or press the clearly labelled final button. The final card warns that unsaved work may be lost. Cancel at either step to do nothing.
 

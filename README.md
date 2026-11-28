@@ -5,8 +5,10 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
 ## Files
 - `index.html`: the whole UI. Tap the orb to talk, or type.
 - `api/chat.js`: Vercel serverless function. Tries Gemini, then Groq, then OpenRouter.
+- `api/_tools.js`: the tool registry — every tool, its schema, validation and wording in one place.
 - `api/speak.js`: protected Fish Audio text-to-speech proxy with built-in voice fallback in the browser.
 - `api/send-email.js`: sends a confirmed draft to a contact using Gmail SMTP.
+- `api/memory.js` + `api/_memory.js`: durable conversation and remembered facts, stored in Upstash Redis.
 - `pc-agent/`: optional Windows-only local helper for confirmed PC actions. It is excluded from Vercel deployments.
 
 ## Run it
@@ -17,7 +19,9 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
    - `GROQ_API_KEY`
    - `GEMINI_API_KEY`
    - `OPENROUTER_API_KEY`
-   - `TAVILY_API_KEY` (optional; enables web search for time-sensitive questions)
+   - `EXA_API_KEY` (optional; enables web search for time-sensitive questions, used first)
+   - `TAVILY_API_KEY` (optional; the fallback search provider when Exa is missing or fails)
+   - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (optional; enable permanent memory)
    - `CONTACTS_JSON` (contact names mapped to email addresses, for example `{"mr banda":"banda@example.com"}`)
    - `SMTP_USER` (the Gmail address that sends the email)
    - `SMTP_APP_PASSWORD` (a Google app password, not your Google account password)
@@ -34,23 +38,47 @@ To use Gmail SMTP, create a Google app password. Google requires 2-Step Verifica
 
 The daily email cap is best-effort: Vercel serverless instances do not share the in-memory counter. Use a durable shared database counter if you need a hard cap.
 
-Web search runs only when a question appears time-sensitive, helping conserve Tavily's free quota. The `searched` field in the `/api/chat` response indicates whether results were used. Tavily's free allowance can change, so check your Tavily dashboard for current limits.
+Web search runs in two situations, and neither needs a key beyond one of the search providers.
+
+1. **Before the answer**, when the question looks time-sensitive ("latest", "still", "how much", a role holder, a score, a release). This keeps a search off timeless questions, which conserves free quota.
+2. **After a "my information may be out of date" answer.** Any reply that hedges about Alice's own stale knowledge — "my information may be out of date", "as of my last update", "I don't have real-time data", "I can't verify that" — is not shown to you. The server searches instead and asks the model again with the results, once. When a reply streams, its opening sentence is held back so a hedge is caught before it can be spoken; a caveat that only turns up after the first sentence arrives is replaced in place, cutting off the first attempt's audio. If the search comes back empty, or fails, the original answer is shown after all rather than nothing.
+
+Exa is tried first through the official `exa-js` SDK, requesting highlights rather than whole pages so the snippets stay short enough to read aloud; if it has no key, returns nothing usable, or errors, Tavily answers instead. Results are cached for five minutes per question — a search is never repeated for the same wording — and an empty search is never cached so a brief outage doesn't stick. The `searched` field in the `/api/chat` response indicates whether results were used. Both providers' free allowances can change, so check your Exa and Tavily dashboards for current limits.
 
 Weather questions use live observations and a three-day forecast from Open-Meteo instead of web-search snippets. Alice asks for a city or town and country when the request doesn't include a location. No Open-Meteo API key is required.
+
+## Tools
+Every tool Alice can use is declared in one file, [api/_tools.js](./api/_tools.js): its JSON schema, when it is offered, how a proposal is validated, and what Alice says about it. Adding a tool is one entry there plus, for a browser tool, one card in `app.js`.
+
+Two kinds:
+
+- **Answered on the server, no confirmation.** `calculate` evaluates arithmetic with a small parser — never `eval` — so sums, percentages, powers and parentheses are exact. `convert` handles length, mass, volume, speed, data, time and temperature (including the affine Celsius/Fahrenheit/Kelvin cases). Both answer in the same reply, with no card and no second model round trip.
+- **Proposed by the model, run in the browser.** `set_timer` counts down in the open tab and announces itself when it ends (between 5 seconds and 3 hours, and it stops if you close the page). `draft_email` and `pc_action` appear as a confirmation card and run only after you press **Confirm** or say “yes”.
+
+Only the tools that plausibly fit the message are offered on each turn, and only their instructions are added to the prompt; a plain question gets no tool schemas at all, so it streams as before. Nothing the model proposes is trusted: arithmetic is parsed, units must be compatible, text is length-limited and control characters are stripped, recipients must be contact names, and PC targets must exist in the helper's `actions.json`.
 
 ## PC control (optional, Windows)
 PC control is off by default. To enable it, first run the local helper using the instructions in [pc-agent/README.md](./pc-agent/README.md), set the helper's exact Alice site origin in `pc-agent/config.json`, then paste its pairing token and enable **PC control** in Alice's Settings. The helper is not deployed to Vercel.
 
 Alice can propose only the apps, folders, sites, and controls listed in the helper's local `actions.json`. A proposal appears as a confirmation card and is spoken aloud; it runs only after you press **Confirm** or clearly say “yes”. Shutdown and restart require an additional explicit confirmation: say “confirm shutdown” or “confirm restart”, or press the final, clearly labelled button. **Cancel** or “cancel” runs nothing. An email draft or a PC action is the only pending confirmation at a time.
 
-The local helper binds to `127.0.0.1`, requires its bearer token for every request except the CORS preflight, and accepts only configured target keys and supported action names. The AI receives target names only: paths, site URLs, and the pairing token stay in the browser/local helper and are never sent to the cloud. The helper does not run arbitrary shell commands or user/model text; media keys use only fixed hard-coded snippets. Review `actions.json` carefully: each configured app grants Alice permission to open or close it after confirmation, while each folder or site grants permission to open it. PC actions are rate-limited and recorded in the local audit log.
+The controls are open/close a configured app, open a configured folder or site, volume and media keys, brightness, microphone mute, lock, next window (Alt+Tab), close window (Alt+F4), show desktop (Win+D), **type text** into the focused window, **copy text** to the clipboard, paste, shut down, and restart. Typing and copying are the only actions that take text: at most 500 characters, real key presses with `SendKeys` metacharacters escaped, newlines and tabs sent as Enter and Tab. The exact text is shown on the confirmation card, is never written to the audit log, and never reaches Alice's cloud API — the model only proposes it, and the browser sends it straight to the loopback helper after you confirm. Because typing goes wherever the cursor is, check which window is in front before confirming. Remove `type_text`, `clipboard_copy` or `clipboard_paste` from `controls` in `actions.json` if you would rather not have them.
+
+The local helper binds to `127.0.0.1`, requires its bearer token for every request except the CORS preflight, and accepts only configured target keys and supported action names. The AI receives target names only: paths, site URLs, and the pairing token stay in the browser/local helper and are never sent to the cloud. The helper does not run arbitrary shell commands or read files; window and media actions use only fixed hard-coded key combinations. Review `actions.json` carefully: each configured app grants Alice permission to open or close it after confirmation, while each folder or site grants permission to open it. PC actions are rate-limited and recorded in the local audit log.
 
 Chrome's Local Network Access permission is rolling out from Chrome 142. Because Alice's deployed site connects to a loopback helper, Chrome may prompt you to allow that site to access the local network; allow it for PC control to work. This browser permission is separate from Alice's confirmation card and the helper's token/CORS checks. See [Chrome's Local Network Access update](https://developer.chrome.com/blog/local-network-access).
 
 ## Personality and settings
 Alice uses a calm, capable, quietly witty butler-like style: concise spoken replies, honest uncertainty, and rare dry humor. Open **Settings** to choose what she calls you, and choose **Auto (Fish Audio, then built-in)** or **Built-in only** for speech. These preferences are stored in this browser's local storage. The browser voice picker selects the voice used by the built-in engine and for Fish Audio fallback.
 
-For a Fish Audio voice, choose one from the [Fish Audio voice library](https://fish.audio/) and copy its model id into `FISH_VOICE_ID`. Only clone or use a voice you have permission to use. Fish Audio's free API access or free plan terms may change or be time-limited, and use may be limited to personal purposes; check Fish Audio's current pricing and terms before deploying. Alice automatically uses the built-in browser voice when Fish Audio is unavailable or the free access ends. The TTS character cap is best-effort because serverless instances do not share memory; use a durable shared counter if you need a hard cap.
+For a Fish Audio voice, choose one from the [Fish Audio voice library](https://fish.audio/) and copy its model id into `FISH_VOICE_ID`. Only clone or use a voice you have permission to use. Fish Audio's free API access or free plan terms may change or be time-limited, and use may be limited to personal purposes; check Fish Audio's current pricing and terms before deploying. Alice automatically uses the built-in browser voice when Fish Audio is unavailable or the free access ends. Streamed replies are split into chunks of at most 220 characters, with at most two Fish Audio requests in flight, to stay within the speech endpoint's per-request limit and avoid bursts. The TTS character cap is best-effort because serverless instances do not share memory; use a durable shared counter if you need a hard cap.
+
+## Memory
+Alice keeps two things: the recent conversation, so reopening the page restores the thread, and a short list of facts you asked her to remember. Say “remember that I live in Blantyre”, “forget that”, “what do you remember”, or “forget everything”. The **Memory** section of Settings lists every fact with its own **Forget** button, accepts new ones by hand, and clears the lot. A new conversation clears the chat, not the facts.
+
+Memory needs an Upstash Redis database (the free tier is ample): create one at [console.upstash.com](https://console.upstash.com), open its **REST API** tab, and set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Without those variables Alice keeps memory in this browser's local storage instead, and the panel says so — nothing breaks, the memory just does not leave that browser.
+
+Facts are capped at 40 (240 characters each) and only those are sent to the model, as a short block in the system prompt; the whole transcript is never injected. Memory is scoped to the access code plus a random id stored in this browser, so it is per-browser rather than a real account: the laptop and the phone keep separate memories, clearing site data starts a fresh one, and anyone with both your access code and that browser's storage could read it. The transcript keeps the recent conversation exactly as typed, so an address or number you type there is stored too; remembered facts are stricter and reject anything containing an email address or a URL. Nothing from email drafts or the PC helper is stored. Clearing site data removes the transcript, and **Forget everything** removes the facts.
 
 ## Listening modes
 Alice starts in **Tap** mode on every page load. **Conversation** mode listens after each reply, without listening while Alice speaks. It retries silence up to three times, then pauses; say "goodbye", "that's all", or "stop listening", press Escape, or tap the orb while listening to leave the mode.
@@ -64,7 +92,8 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 ### Chat
 1. With `TAVILY_API_KEY` configured, ask a time-sensitive question such as "What is the latest news today?" Check the `/api/chat` response for `"searched": true`.
 2. Ask a timeless question such as "Why is the sky blue?" Check the response for `"searched": false`.
-3. Remove or comment out `TAVILY_API_KEY`, restart the local server, and ask a question. Alice should still reply, with `"searched": false`.
+3. Ask something she would normally hedge about, such as "Who runs Nvidia at the moment?" With a search key set, check that `"searched": true` and that the spoken reply has no "my information may be out of date" caveat in it.
+4. Remove or comment out `TAVILY_API_KEY`, restart the local server, and ask a question. Alice should still reply, with `"searched": false` — and a hedge, if she makes one, is allowed through because there is nothing to search with.
 
 ### Personality and hands-free modes
 1. Ask for a greeting and a simple answer; check that replies are brief, calm, courteous, and not flattering.
@@ -81,12 +110,26 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 12. Select **Built-in only**, send a message, and verify that no request is made to `/api/speak`.
 13. Set `MAX_TTS_CHARS_PER_DAY` to a small value, exceed it, and verify the daily character-limit notice appears while Alice continues speaking with the built-in voice.
 
+### Memory
+1. Ask a question, reload the page, and verify the conversation comes back.
+2. Say “remember that I live in Blantyre”; reload and confirm the fact appears in Settings and that Alice uses it without being reminded.
+3. Say “forget that I live in Blantyre” and verify the fact disappears from Settings; then say “forget everything” and verify the list empties.
+4. Remove the Upstash variables, restart, and reload; the panel should say memory is saved in this browser only, and chats must still work.
+5. Start a new conversation and confirm the chat clears while the remembered facts remain.
+
 ### Email
 1. Draft an email, then say or type "cancel"; verify nothing is sent.
 2. Draft an email, revise it by voice, then explicitly send it to a test contact in `CONTACTS_JSON`.
 3. Try an unknown contact; Alice should refuse to send.
 4. Try a wrong or missing access code; the API should refuse the request.
 5. Set `MAX_EMAILS_PER_DAY` to `1`, send one test message, then try another; the second send should show the daily-cap message.
+
+### Tools
+1. Ask "what is 18*7+4?" and "convert 5 km to miles"; both should answer exactly, with no confirmation card.
+2. Ask "what is 1 divided by 0" and confirm Alice explains it instead of inventing a number.
+3. Ask for a five-second timer; the card should count down and announce itself, and **Cancel timer** should stop it.
+4. Ask a plain question such as "how are you"; check in the browser's network panel that the reply is streamed and that no tools were sent.
+5. Send a turn that should offer nothing — for example a question containing "open" but with PC control off — and confirm `/api/chat` returns no `tool` field.
 
 ### PC control
 1. Start the helper, then send `/capabilities` requests with no token and with a wrong bearer token; both must return `401`.
@@ -98,6 +141,9 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 7. Stop the helper before loading (or reload) Alice, then ask for a PC action; Alice should say it can't reach the helper and should not offer an action.
 8. Confirm an action and inspect `pc-agent/audit.log`; it should record the timestamp, action, target key, and result, with no request text, paths, URLs, or token.
 9. Send a request with an `Origin` other than the configured Alice origin or `http://localhost:3000`; the helper must refuse it.
+10. Ask Alice to type something into Notepad. Focus Notepad, confirm, and check the exact text appears; the card must show the text before it runs.
+11. Ask Alice to copy a sentence, then paste it somewhere by hand. Confirm the clipboard holds exactly that sentence.
+12. Post directly to `/run` with `{"action":"type_text","text":""}` and with 501 characters; both must be refused, and neither should appear in `audit.log`.
 
 ## Notes
 - Voice input needs Chrome or Edge and an internet connection. It sends audio to the browser vendor.

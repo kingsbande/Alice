@@ -11,7 +11,7 @@ const ACTIONS_FILE = path.join(ROOT, "actions.json");
 const CONFIG_FILE = path.join(ROOT, "config.json");
 const AUDIT_FILE = path.join(ROOT, "audit.log");
 const PORT = Number.parseInt(process.env.ALICE_AGENT_PORT || "8765", 10);
-const MAX_BODY_BYTES = 1024;
+const MAX_BODY_BYTES = 4096;
 const RATE_WINDOW_MS = 60 * 1000;
 const ACTIONS_PER_WINDOW = 10;
 const TARGET_KEY_PATTERN = /^[a-z0-9 _-]{1,30}$/i;
@@ -30,6 +30,12 @@ const ACTIONS = [
   "brightness_down",
   "microphone_mute",
   "lock_screen",
+  "switch_window",
+  "close_window",
+  "minimize_all",
+  "type_text",
+  "clipboard_copy",
+  "clipboard_paste",
   "shutdown",
   "restart",
 ];
@@ -39,6 +45,34 @@ const TARGET_ACTIONS = {
   open_site: "sites",
   close_app: "apps",
 };
+// These carry a `text` argument instead of a target.
+const TEXT_ACTIONS = ["type_text", "clipboard_copy"];
+const TEXT_LIMIT = 500;
+
+// Sends real key presses through user32, the same mechanism the media keys use.
+const KEY_CODES = { alt: 0x12, tab: 0x09, f4: 0x73, win: 0x5b, d: 0x44, ctrl: 0x11, v: 0x56 };
+function keyComboScript(keys) {
+  const down = keys.map((key) => `[AliceKeys]::keybd_event(0x${KEY_CODES[key].toString(16).toUpperCase()}, 0, 0, [UIntPtr]::Zero)`).join("; ");
+  const up = [...keys].reverse().map((key) => `[AliceKeys]::keybd_event(0x${KEY_CODES[key].toString(16).toUpperCase()}, 0, 2, [UIntPtr]::Zero)`).join("; ");
+  return `$ErrorActionPreference = 'Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class AliceKeys { [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra); }'; ${down}; Start-Sleep -Milliseconds 60; ${up}`;
+}
+
+// SendKeys treats + ^ % ~ ( ) { } [ ] as instructions, so they are escaped one
+// by one. Newlines and tabs become real key presses.
+const SENDKEYS_ESCAPES = { "+": "{+}", "^": "{^}", "%": "{%}", "~": "{~}", "(": "{(", ")": "{)}", "{": "{{}", "}": "{}}", "[": "{[}", "]": "{]}" };
+function toSendKeys(text) {
+  return text
+    .replace(/[+^%~(){}\[\]]/g, (character) => SENDKEYS_ESCAPES[character])
+    .replace(/\n/g, "{ENTER}")
+    .replace(/\t/g, "{TAB}");
+}
+
+// The text is base64-encoded rather than interpolated, so quotes, backticks and
+// $ signs in what the user asked Alice to type can never become PowerShell code.
+function textScript(text, body) {
+  const encoded = Buffer.from(text, "utf8").toString("base64");
+  return `$ErrorActionPreference = 'Stop'; $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); ${body}`;
+}
 const MEDIA_SCRIPTS = {
   volume_up: "$ErrorActionPreference = 'Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class AliceKeys { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra); }'; [AliceKeys]::keybd_event(0xAF, 0, 0, [UIntPtr]::Zero); [AliceKeys]::keybd_event(0xAF, 0, 2, [UIntPtr]::Zero)",
   volume_down: "$ErrorActionPreference = 'Stop'; Add-Type 'using System; using System.Runtime.InteropServices; public class AliceKeys { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte key, byte scan, int flags, UIntPtr extra); }'; [AliceKeys]::keybd_event(0xAE, 0, 0, [UIntPtr]::Zero); [AliceKeys]::keybd_event(0xAE, 0, 2, [UIntPtr]::Zero)",
@@ -245,6 +279,17 @@ function spawnDetached(command, args) {
   });
 }
 
+function runPowerShell(script) {
+  return spawnAndWait("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-WindowStyle",
+    "Hidden",
+    "-Command",
+    script,
+  ]);
+}
+
 function spawnAndWait(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
@@ -274,7 +319,7 @@ function configuredAppPath(target) {
   return expanded;
 }
 
-async function execute(action, target) {
+async function execute(action, target, text) {
   if (action === "open_app") {
     const exe = configuredAppPath(target);
     if (!exe) throw new Error("That app is not configured.");
@@ -311,15 +356,35 @@ async function execute(action, target) {
     await spawnDetached("shutdown.exe", action === "shutdown" ? ["/s", "/t", "0"] : ["/r", "/t", "0"]);
     return;
   }
+  if (action === "switch_window") {
+    await runPowerShell(keyComboScript(["alt", "tab"]));
+    return;
+  }
+  if (action === "close_window") {
+    await runPowerShell(keyComboScript(["alt", "f4"]));
+    return;
+  }
+  if (action === "minimize_all") {
+    await runPowerShell(keyComboScript(["win", "d"]));
+    return;
+  }
+  if (action === "clipboard_paste") {
+    await runPowerShell(keyComboScript(["ctrl", "v"]));
+    return;
+  }
+  if (action === "type_text") {
+    await runPowerShell(textScript(
+      toSendKeys(text),
+      "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait($text)",
+    ));
+    return;
+  }
+  if (action === "clipboard_copy") {
+    await runPowerShell(textScript(text, "Set-Clipboard -Value $text"));
+    return;
+  }
   if (MEDIA_SCRIPTS[action]) {
-    await spawnAndWait("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      MEDIA_SCRIPTS[action],
-    ]);
+    await runPowerShell(MEDIA_SCRIPTS[action]);
     return;
   }
   throw new Error("That action is not supported.");
@@ -346,8 +411,16 @@ async function handleRun(req, res) {
   const requestedTarget = typeof input?.target === "string" ? input.target : "";
   const target = TARGET_KEY_PATTERN.test(requestedTarget) ? requestedTarget : "";
   if (!input || typeof input !== "object" || Array.isArray(input) ||
-      Object.keys(input).some((key) => key !== "action" && key !== "target")) {
-    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "Send only an action and target." });
+      Object.keys(input).some((key) => key !== "action" && key !== "target" && key !== "text")) {
+    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "Send only an action, target and text." });
+  }
+  const text = typeof input?.text === "string" ? input.text : "";
+  if (TEXT_ACTIONS.includes(action)) {
+    if (!text.trim() || text.length > TEXT_LIMIT) {
+      return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: `Send between 1 and ${TEXT_LIMIT} characters of text.` });
+    }
+  } else if (input?.text != null && input.text !== "") {
+    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "That action does not take text." });
   }
   if (!ACTIONS.includes(action)) {
     return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "That action is not supported." });
@@ -367,7 +440,7 @@ async function handleRun(req, res) {
   }
 
   try {
-    await execute(action, target);
+    await execute(action, target, text);
   } catch (error) {
     const message = error.message === "That folder is not configured or no longer exists."
       ? error.message
@@ -410,6 +483,12 @@ const server = http.createServer(async (req, res) => {
   return sendJson(res, 404, { error: "Not found." });
 });
 
-server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Alice PC helper listening on http://127.0.0.1:${PORT}`);
-});
+// Only listen when run directly (`node server.js`), so the script-building helpers
+// can be exercised by a test without opening a port.
+if (require.main === module) {
+  server.listen(PORT, "127.0.0.1", () => {
+    console.log(`Alice PC helper listening on http://127.0.0.1:${PORT}`);
+  });
+}
+
+module.exports = { keyComboScript, toSendKeys, textScript, execute };
