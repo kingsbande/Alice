@@ -59,10 +59,12 @@ const PC_CONFIRMATION_PATTERN = /^(?:yes(?:,?\s+please)?|confirm|go ahead)(?: pl
 const CANCELLATION_PATTERN = /^(?:no|cancel|stop|don't|don’t|discard)(?: it| this draft| the draft)?[.!?]*$/i;
 const PC_ACTION_TARGET_GROUP = { open_app: "apps", open_folder: "folders", open_site: "sites", close_app: "apps" };
 const PC_TEXT_ACTIONS = ["type_text", "clipboard_copy"];
+const PC_URL_ACTIONS = ["open_url"];
 const PC_TEXT_LIMIT = 500;
+const PC_URL_LIMIT = 2048;
 // Kept in step with api/_tools.js and pc-agent/server.js.
 const PC_ACTIONS = [
-  "open_app", "open_folder", "open_site", "close_app", "volume_up", "volume_down", "mute",
+  "open_app", "open_folder", "open_site", "open_url", "close_app", "volume_up", "volume_down", "mute",
   "media_play_pause", "media_next", "media_previous", "brightness_up", "brightness_down",
   "microphone_mute", "lock_screen", "switch_window", "close_window", "minimize_all",
   "type_text", "clipboard_copy", "clipboard_paste", "shutdown", "restart",
@@ -379,6 +381,7 @@ function renderDraftCard() {
     addDraftField(details, "Action", pcAction.action.replace(/_/g, " "));
     if (pcAction.target) addDraftField(details, "Target", pcAction.target);
     if (pcAction.text) addDraftField(details, "Text", pcAction.text, "draft-body");
+    if (pcAction.url) addDraftField(details, "URL", pcAction.url, "draft-body");
     if (pendingItem.awaitingPowerConfirmation) {
       const warning = document.createElement("p");
       warning.textContent = pcAction.action === "shutdown"
@@ -934,19 +937,43 @@ function sanitizePcCapabilities(value) {
 
 function validatePcAction(value) {
   if (!pcCapabilities || !value || !PC_ACTIONS.includes(value.action)) return null;
+  if (PC_URL_ACTIONS.includes(value.action)) {
+    if (!pcCapabilities.controls.includes(value.action)) return null;
+    const url = normalizePcActionUrl(value.url);
+    if (!url || (value.target != null && value.target !== "") ||
+        (value.text != null && value.text !== "")) return null;
+    return { action: value.action, target: null, text: null, url };
+  }
+  if (value.url != null && value.url !== "") return null;
   const group = PC_ACTION_TARGET_GROUP[value.action];
   if (group) {
     if (typeof value.target !== "string" || !pcCapabilities[group].includes(value.target)) return null;
-    return { action: value.action, target: value.target, text: null };
+    return { action: value.action, target: value.target, text: null, url: null };
   }
   if (!pcCapabilities.controls.includes(value.action)) return null;
   if (PC_TEXT_ACTIONS.includes(value.action)) {
     if (typeof value.text !== "string") return null;
     const text = value.text.replace(/\r\n?/g, "\n").trim();
     if (!text || text.length > PC_TEXT_LIMIT) return null;
-    return { action: value.action, target: null, text };
+    return { action: value.action, target: null, text, url: null };
   }
-  return { action: value.action, target: null, text: null };
+  return { action: value.action, target: null, text: null, url: null };
+}
+
+function normalizePcActionUrl(value) {
+  if (typeof value !== "string") return null;
+  const input = value.trim();
+  if (!input || input.length > PC_URL_LIMIT || /\s/.test(input)) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") ||
+      !url.hostname || url.username || url.password) return null;
+  return url.href;
 }
 
 async function refreshPcCapabilities() {
@@ -1885,7 +1912,12 @@ async function runPendingPcAction() {
           Authorization: `Bearer ${pairingToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ action: pcAction.action, target: pcAction.target || "", ...(pcAction.text ? { text: pcAction.text } : {}) }),
+        body: JSON.stringify({
+          action: pcAction.action,
+          target: pcAction.target || "",
+          ...(pcAction.text ? { text: pcAction.text } : {}),
+          ...(pcAction.url ? { url: pcAction.url } : {}),
+        }),
         redirect: "error",
       });
     } catch {
@@ -1922,7 +1954,7 @@ function handleMessage(text, inputTiming = {}) {
     !pendingItem &&
     pcControlEnabledInput.checked &&
     pcCapabilitiesUnavailable &&
-    /\b(open|launch|start|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|shut(?:\s+down)?|restart|reboot)\b/i.test(text)
+    /\b(open|launch|start|visit|browse|navigate|go\s+to|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|shut(?:\s+down)?|restart|reboot)\b/i.test(text)
   ) {
     const message = "Can't reach the PC helper. Is it running?";
     addLine("user", text);

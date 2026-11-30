@@ -30,6 +30,7 @@
     "type_text",
     "clipboard_copy",
     "clipboard_paste",
+    "open_url",
     "shutdown",
     "restart"
   ]

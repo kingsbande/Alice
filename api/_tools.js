@@ -30,6 +30,7 @@ const PC_ACTIONS = [
   "open_app",
   "open_folder",
   "open_site",
+  "open_url",
   "close_app",
   "volume_up",
   "volume_down",
@@ -60,12 +61,15 @@ const PC_ACTION_TARGETS = {
 
 // Actions that carry a `text` argument instead of a target.
 const PC_TEXT_ACTIONS = ["type_text", "clipboard_copy"];
+const PC_URL_ACTIONS = ["open_url"];
 const PC_TEXT_LIMIT = 500;
+const PC_URL_LIMIT = 2048;
 
 const PC_ACTION_QUESTIONS = {
   open_app: (target) => `Shall I open ${target}?`,
   open_folder: (target) => `Shall I open the ${target} folder?`,
   open_site: (target) => `Shall I open ${target}?`,
+  open_url: (url) => `Shall I open ${url}?`,
   close_app: (target) => `Shall I close ${target}?`,
   volume_up: () => "Shall I turn the volume up?",
   volume_down: () => "Shall I turn the volume down?",
@@ -109,7 +113,9 @@ function buildPcActionSchema(capabilities) {
     ...capabilities.sites,
   ])];
   const plainActions = PC_ACTIONS.filter(
-    (action) => !PC_ACTION_TARGETS[action] && !PC_TEXT_ACTIONS.includes(action),
+    (action) => !PC_ACTION_TARGETS[action] &&
+      !PC_TEXT_ACTIONS.includes(action) &&
+      !PC_URL_ACTIONS.includes(action),
   );
   return {
     type: "object",
@@ -117,6 +123,7 @@ function buildPcActionSchema(capabilities) {
       action: { type: "string", enum: PC_ACTIONS },
       target: { type: "string", enum: targetNames },
       text: { type: "string", description: `Text to type or copy, at most ${PC_TEXT_LIMIT} characters.` },
+      url: { type: "string", maxLength: PC_URL_LIMIT, description: `An http or https URL to open, at most ${PC_URL_LIMIT} characters.` },
     },
     required: ["action"],
     anyOf: [
@@ -127,6 +134,10 @@ function buildPcActionSchema(capabilities) {
       {
         properties: { action: { enum: PC_TEXT_ACTIONS } },
         required: ["action", "text"],
+      },
+      {
+        properties: { action: { enum: PC_URL_ACTIONS } },
+        required: ["action", "url"],
       },
       {
         properties: { action: { enum: plainActions } },
@@ -145,8 +156,38 @@ function validatePcActionText(value) {
   return text;
 }
 
+function validatePcActionUrl(value) {
+  if (typeof value !== "string") return null;
+  const input = value.trim();
+  if (!input || input.length > PC_URL_LIMIT || /\s/.test(input)) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    !url.hostname ||
+    url.username ||
+    url.password
+  ) {
+    return null;
+  }
+  return url.href;
+}
+
 function validatePcAction(value, capabilities) {
   if (!value || typeof value !== "object" || !PC_ACTIONS.includes(value.action)) return null;
+  if (PC_URL_ACTIONS.includes(value.action)) {
+    if (!capabilities.controls.includes(value.action)) return null;
+    const url = validatePcActionUrl(value.url);
+    if (!url || (value.target != null && value.target !== "") ||
+        (value.text != null && value.text !== "")) return null;
+    return { action: value.action, target: null, text: null, url };
+  }
+  if (value.url != null && value.url !== "") return null;
   const targetGroup = PC_ACTION_TARGETS[value.action];
   if (targetGroup) {
     if (typeof value.target !== "string" || !capabilities[targetGroup].includes(value.target)) return null;
@@ -472,15 +513,15 @@ const TOOLS = [
     mode: "client",
     confirm: true,
     needsPc: true,
-    prompt: "To control the user's PC, call pc_action using only the provided target names. For type_text and clipboard_copy, put the text in `text`. You cannot run it yourself; the user must confirm.",
-    when: ({ message }) => /\b(?:open|launch|start|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|type|write|paste|copy|clipboard|desktop|window|minimi[sz]e|shut(?:\s+down)?|restart|reboot)\b/i.test(message),
-    description: "Propose one PC action. The user must confirm it before it can run. Supply a target for open_app, close_app, open_folder and open_site; supply text for type_text and clipboard_copy.",
+    prompt: "To control the user's PC, use the provided target names for configured apps, folders, and site aliases. For any other website the user asks to open, call pc_action with action `open_url` and put its http or https address in `url`. For type_text and clipboard_copy, put the text in `text`. You cannot run any action yourself; the user must confirm.",
+    when: ({ message }) => /\b(?:open|launch|start|visit|browse|navigate|go\s+to|close|quit|exit|play|pause|next|previous|skip|volume|mute|lock|show|brightness|dim|brighter|microphone|mic|type|write|paste|copy|clipboard|desktop|window|minimi[sz]e|shut(?:\s+down)?|restart|reboot)\b/i.test(message),
+    description: "Propose one PC action. The user must confirm it before it can run. Supply a target for open_app, close_app, open_folder and open_site; supply an http or https URL for open_url; supply text for type_text and clipboard_copy.",
     parameters: null, // built per request from the helper's capabilities
     validate: (value, context) => validatePcAction(value, context.capabilities),
     describe: (action) => {
-      const target = action.target
+      const target = action.url || (action.target
         ? action.target.replace(/[_-]+/g, " ").replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
-        : "";
+        : "");
       return PC_ACTION_QUESTIONS[action.action](target, action.text);
     },
   },
@@ -599,6 +640,7 @@ module.exports = {
   PC_ACTIONS,
   PC_ACTION_TARGETS,
   PC_TEXT_ACTIONS,
+  PC_URL_ACTIONS,
   TIMER_MAX_SECONDS,
   calculate,
   convertUnits,
@@ -611,5 +653,6 @@ module.exports = {
   toolSchemas,
   validateDraftEmail,
   validatePcAction,
+  validatePcActionUrl,
   validateTimer,
 };

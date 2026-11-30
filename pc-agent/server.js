@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { normalizeHttpUrl } = require("./url.js");
 
 const ROOT = __dirname;
 const EXPLORER_EXE = path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe");
@@ -19,6 +20,7 @@ const ACTIONS = [
   "open_app",
   "open_folder",
   "open_site",
+  "open_url",
   "close_app",
   "volume_up",
   "volume_down",
@@ -47,6 +49,7 @@ const TARGET_ACTIONS = {
 };
 // These carry a `text` argument instead of a target.
 const TEXT_ACTIONS = ["type_text", "clipboard_copy"];
+const URL_ACTIONS = ["open_url"];
 const TEXT_LIMIT = 500;
 
 // Sends real key presses through user32, the same mechanism the media keys use.
@@ -319,7 +322,7 @@ function configuredAppPath(target) {
   return expanded;
 }
 
-async function execute(action, target, text) {
+async function execute(action, target, text, url) {
   if (action === "open_app") {
     const exe = configuredAppPath(target);
     if (!exe) throw new Error("That app is not configured.");
@@ -346,6 +349,12 @@ async function execute(action, target, text) {
     const url = new URL(site);
     if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("That site is not configured.");
     await spawnDetached("rundll32.exe", ["url.dll,FileProtocolHandler", url.href]);
+    return;
+  }
+  if (action === "open_url") {
+    const safeUrl = normalizeHttpUrl(url);
+    if (!safeUrl) throw new Error("That URL is not valid.");
+    await spawnDetached("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl]);
     return;
   }
   if (action === "lock_screen") {
@@ -411,10 +420,20 @@ async function handleRun(req, res) {
   const requestedTarget = typeof input?.target === "string" ? input.target : "";
   const target = TARGET_KEY_PATTERN.test(requestedTarget) ? requestedTarget : "";
   if (!input || typeof input !== "object" || Array.isArray(input) ||
-      Object.keys(input).some((key) => key !== "action" && key !== "target" && key !== "text")) {
-    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "Send only an action, target and text." });
+      Object.keys(input).some((key) => key !== "action" && key !== "target" && key !== "text" && key !== "url")) {
+    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "Send only an action, target, text and URL." });
   }
   const text = typeof input?.text === "string" ? input.text : "";
+  let url = "";
+  if (URL_ACTIONS.includes(action)) {
+    url = normalizeHttpUrl(input.url);
+    if (!url || (input.target != null && input.target !== "") ||
+        (input.text != null && input.text !== "")) {
+      return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "Send a valid http or https URL to open." });
+    }
+  } else if (input?.url != null && input.url !== "") {
+    return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: "That action does not take a URL." });
+  }
   if (TEXT_ACTIONS.includes(action)) {
     if (!text.trim() || text.length > TEXT_LIMIT) {
       return sendRunResult(res, action, target, "rejected", 400, { ok: false, message: `Send between 1 and ${TEXT_LIMIT} characters of text.` });
@@ -440,7 +459,7 @@ async function handleRun(req, res) {
   }
 
   try {
-    await execute(action, target, text);
+    await execute(action, target, text, url);
   } catch (error) {
     const message = error.message === "That folder is not configured or no longer exists."
       ? error.message

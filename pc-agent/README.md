@@ -18,7 +18,7 @@ The helper is a plain Node.js 18+ local server with no npm dependencies. It runs
 The token file is created with restrictive permissions where the operating system supports them. It is ignored by Git. On later runs, read the token from `token.txt`; the helper does not print it again.
 
 ## Allowed actions and targets
-Edit `actions.json` to configure the app executable paths, folder paths, website URLs, and enabled controls. Restart the helper after editing this file. Alice receives only the configured key names, never the configured paths or URLs. A request can name only a key from the matching group in this file. The helper does not provide arbitrary command execution, file access, or screenshots.
+Edit `actions.json` to configure the app executable paths, folder paths, configured site aliases, and enabled controls. Restart the helper after editing this file. Alice receives only the configured key names, never the configured paths or URLs. A request can name only a key from the matching group in this file. When the `open_url` control is enabled, Alice can also propose any user-requested HTTP or HTTPS URL; the browser shows the normalized URL and requires your confirmation before the helper opens it in your default browser. The helper does not provide arbitrary command execution, file access, or screenshots.
 
 The helper can also adjust brightness on Windows devices that expose the standard WMI brightness interface, toggle mute on the default microphone, and ask Windows to close a configured app. Brightness controls may not work with external monitors. Microphone mute affects the default capture device.
 
@@ -34,7 +34,7 @@ The helper can also adjust brightness on Windows devices that expose the standar
 ## Security behavior
 - The HTTP listener binds only to `127.0.0.1`; it is not exposed on your network.
 - Every request except the CORS `OPTIONS` preflight needs `Authorization: Bearer <token>`. Requests from other website origins are refused; the configured exact origin and `http://localhost:3000` are allowed.
-- The helper accepts only the fixed supported action names and configured target keys. The AI can propose an action but cannot execute it; the browser requires your explicit button or spoken confirmation before sending `/run`.
+- The helper accepts only the fixed supported action names and configured target keys; `open_url` accepts only validated HTTP or HTTPS URLs. The AI can propose an action but cannot execute it; the browser requires your explicit button or spoken confirmation before sending `/run`.
 - The token is never sent to Alice's cloud API. The cloud receives only the available target/control names.
 - `/run` is limited to 10 actions per minute. `audit.log` records only the timestamp, action, target key, and result.
 
