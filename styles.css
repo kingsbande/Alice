@@ -1,4 +1,4 @@
-/* Alice — HUD interface. Dark, cyan-lit, built around the particle orb. */
+/* JARVIS — HUD interface. Dark, cyan-lit, built around the particle orb. */
 :root {
   --void: #04070d;
   --void-2: #08111c;
@@ -678,7 +678,7 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
   border-left: 1px solid rgba(79, 227, 255, 0.22);
 }
 #log .alice::before {
-  content: "ALICE";
+  content: "JARVIS";
   position: absolute;
   top: -14px;
   left: 0;

@@ -1,7 +1,7 @@
-// The one place that declares what Alice can do.
+// The one place that declares what JARVIS can do.
 //
 // Every tool is described here: when it is offered to the model, the JSON schema
-// the model sees, how a proposal is validated, and what Alice says about it. Adding
+// the model sees, how a proposal is validated, and what JARVIS says about it. Adding
 // a tool means adding an entry below plus (for client tools) one card/runner in
 // app.js — not three separate edits across the chat handler.
 //
@@ -13,7 +13,7 @@
 //
 // Nothing here trusts the model: every proposal goes through that tool's validate().
 
-const OFFLINE_MESSAGE = "Alice's reply needs a server connection just now.";
+const OFFLINE_MESSAGE = "JARVIS's reply needs a server connection just now.";
 
 function sanitizeKeyList(list) {
   const validKey = /^[a-z0-9 _-]{1,30}$/i;

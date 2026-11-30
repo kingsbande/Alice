@@ -13,7 +13,7 @@ const voiceEngineSelect = $("#voice-engine"), ttsAudio = new Audio();
 const voiceEngineStatus = $("#voice-engine-status");
 const pcControlEnabledInput = $("#pc-control-enabled"), pcHelperUrlInput = $("#pc-helper-url"), pcHelperTokenInput = $("#pc-helper-token");
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "Alice is thinking…", speaking: "Alice is speaking. Tap the mic to talk." };
+const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "JARVIS is thinking…", speaking: "JARVIS is speaking. Tap the mic to talk." };
 const STATE_LABELS = { idle: "READY", listening: "LISTENING", thinking: "PROCESSING", speaking: "SPEAKING" };
 
 const accessStore = {
@@ -77,7 +77,7 @@ const CLIENT_TOOLS = {
   set_timer: { label: "Timer", run: () => {} },
 };
 const CONVERSATION_END_PATTERN = /^(?:goodbye|that's all|stop listening|thank you,? that's all)\b/i;
-const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?alice\b/i;
+const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?jarvis\b/i;
 
 function updateControls() {
   sendButton.disabled = state === "thinking" || streamInFlight || !box.value.trim();
@@ -99,7 +99,7 @@ function updateModeUI() {
       ? "Hands-free on"
       : standbyListeningForCommand
         ? "Standby: listening for your command"
-        : "Standby: say “Alice”";
+        : "Standby: say “JARVIS”";
   }
 }
 
@@ -141,7 +141,7 @@ function setState(s, msg, isError) {
   stateLabel.textContent = STATE_LABELS[s] || "READY";
   if (s === "listening") captionEl.textContent = "";
   orb.disabled = s === "thinking";
-  orb.setAttribute("aria-label", s === "listening" ? "Stop voice input" : s === "speaking" ? "Interrupt Alice and use voice input" : s === "thinking" ? "Alice is thinking" : "Start voice input");
+  orb.setAttribute("aria-label", s === "listening" ? "Stop voice input" : s === "speaking" ? "Interrupt JARVIS and use voice input" : s === "thinking" ? "JARVIS is thinking" : "Start voice input");
   statusEl.textContent = msg || LABELS[s];
   statusEl.className = isError ? "error" : "";
   updateControls();
@@ -152,7 +152,7 @@ function mirrorLine(role, text) {
   const mirror = document.createElement("p");
   mirror.className = role;
   const tag = document.createElement("strong");
-  tag.textContent = role === "user" ? "YOU" : "ALICE";
+  tag.textContent = role === "user" ? "YOU" : "JARVIS";
   mirror.append(tag, document.createTextNode(text));
   voiceLog.append(mirror);
   while (voiceLog.children.length > 16) voiceLog.firstElementChild.remove();
@@ -248,7 +248,7 @@ function addDraftField(container, label, value, className) {
 }
 
 // The draft card is fixed to the bottom of the window, so in text mode it has to
-// sit above the composer rather than on top of it — otherwise the input Alice asks
+// sit above the composer rather than on top of it — otherwise the input JARVIS asks
 // the user to type their changes into is covered.
 function positionPending() {
   if (!pendingItem || currentView !== "text") {
@@ -449,7 +449,7 @@ function cancelPendingItem(announce) {
 }
 
 /* ---------- timers ---------- */
-// One timer at a time. It lives in the page, so it only runs while Alice is open;
+// One timer at a time. It lives in the page, so it only runs while JARVIS is open;
 // closing the tab or reloading cancels it, which the spoken confirmation says.
 let timerInterval = null, timerAudio = null;
 
@@ -536,7 +536,7 @@ function finishTimer() {
 }
 
 /* ---------- speaking ---------- */
-// Alice's default voice: the first match in this list that exists on the device.
+// JARVIS's default voice: the first match in this list that exists on the device.
 const PREFERRED = [/google uk english female/i, /aria|jenny|zira/i, /samantha|karen|moira|tessa|serena/i, /female/i];
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -545,7 +545,7 @@ const store = {
 
 /* ---------- permanent memory ---------- */
 // Two things survive a reload: the recent conversation, and a short list of
-// things the user asked Alice to remember. Upstash holds them server-side; when
+// things the user asked JARVIS to remember. Upstash holds them server-side; when
 // it is not configured or not reachable the same two things live in this
 // browser instead, so memory never becomes a reason a chat fails.
 const TRANSCRIPT_LIMIT = 60;
@@ -1039,7 +1039,7 @@ function loadVoices() {
   const sel = $("#voice");
   if (!sel) return;
   sel.innerHTML = "";
-  sel.append(new Option("Alice’s default", ""));
+  sel.append(new Option("JARVIS’s default", ""));
   voices.forEach((v) => sel.append(new Option(`${v.name} (${v.lang})`, v.name)));
   const saved = store.get("aliceVoice");
   sel.value = voices.some((v) => v.name === saved) ? saved : "";
@@ -1405,7 +1405,7 @@ async function speakAndContinue(text, timing = null) {
 }
 
 /* ---------- streaming speech ---------- */
-// Streaming replies are spoken sentence by sentence, so Alice starts talking
+// Streaming replies are spoken sentence by sentence, so JARVIS starts talking
 // while the rest of the answer is still arriving.
 let streamSpeech = null;
 
@@ -1525,7 +1525,7 @@ async function playStreamChunk(item, sp) {
   if (sp.token !== speakToken || sp.cancelled) return;
   if (!sp.speaking) {
     sp.speaking = true;
-    setState("speaking", "Alice is replying…");
+    setState("speaking", "JARVIS is replying…");
   }
   if (item.promise) {
     try {
@@ -1598,7 +1598,7 @@ async function readChatStream(response, onDelta, onReplace) {
         reply += event.text;
         onDelta(event.text);
       } else if (event.type === "replace") {
-        // Alice searched and rewrote the answer; the first attempt is discarded.
+        // JARVIS searched and rewrote the answer; the first attempt is discarded.
         reply = "";
         if (onReplace) onReplace();
       } else if (event.type === "meta") {
@@ -1609,7 +1609,7 @@ async function readChatStream(response, onDelta, onReplace) {
         finished = true;
         break;
       } else if (event.type === "error") {
-        failure = new Error(event.error || "Alice's reply was cut off. Try again.");
+        failure = new Error(event.error || "JARVIS's reply was cut off. Try again.");
         finished = true;
         break;
       }
@@ -1674,7 +1674,7 @@ async function ask(text, inputTiming = {}, options = {}) {
         if (activeRequest !== controller) return;
         if (firstTokenMs === null) {
           firstTokenMs = Math.round(performance.now() - requestStartedAt);
-          setState("speaking", "Alice is replying…");
+          setState("speaking", "JARVIS is replying…");
         }
         reply += delta;
         line.textContent = reply;
@@ -1700,7 +1700,7 @@ async function ask(text, inputTiming = {}, options = {}) {
       });
       if (activeRequest !== controller) return;
       const finalReply = result.reply;
-      if (!finalReply) throw new Error("Alice returned an empty reply.");
+      if (!finalReply) throw new Error("JARVIS returned an empty reply.");
 
       line.classList.remove("streaming");
       line.textContent = finalReply;
@@ -1779,7 +1779,7 @@ async function ask(text, inputTiming = {}, options = {}) {
       requestMs: Math.round(performance.now() - requestStartedAt),
       outcome: "error",
     });
-    const message = err.message || "Can’t reach Alice. Check your connection and try again.";
+    const message = err.message || "Can’t reach JARVIS. Check your connection and try again.";
     if (streamSpeech) teardownStreamSpeech();
     const streamingLine = log.querySelector(".alice.streaming");
     if (streamingLine) {
@@ -2179,6 +2179,26 @@ function stripWakeWord(text) {
   return text.replace(WAKE_WORD_PATTERN, "").replace(/^[\s,.:;!?-]+/, "").trim();
 }
 
+function isWakeUpCommand(text) {
+  return /^(?:(?:please|hey|okay|ok)\s+)?wake\s+up(?:\s+please)?[.!?]*$/i.test(text.trim());
+}
+
+function buildWakeGreeting() {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const name = userNameInput.value.trim() || "sir";
+  const checks = [
+    navigator.onLine ? "network reported online" : "network reported offline",
+    SR ? "voice input available" : "voice input unavailable",
+    "speechSynthesis" in window ? "voice output available" : "voice output unavailable",
+  ];
+  const checksPassed = navigator.onLine && SR && "speechSynthesis" in window;
+  const status = checksPassed
+    ? "The browser reports network online; voice diagnostics passed."
+    : `Diagnostics complete: ${checks.join(", ")}.`;
+  return `${greeting}, ${name}. ${status} I’m at your service. What are we working on today?`;
+}
+
 function handleStandbyFailure(event, recognition) {
   if (rec !== recognition || event.error === "no-speech" || event.error === "aborted") return;
   standbyFailureCount++;
@@ -2217,8 +2237,13 @@ function startStandbyListening(statusMessage, isError = false) {
       const command = stripWakeWord(transcript);
       stopListening();
       if (command) {
-        awaitingStandbyCommand = false;
-        handleMessage(command, { source: "standby" });
+        if (isWakeUpCommand(command)) {
+          awaitingStandbyCommand = true;
+          void speakAndContinue(buildWakeGreeting());
+        } else {
+          awaitingStandbyCommand = false;
+          handleMessage(command, { source: "standby" });
+        }
       } else {
         awaitingStandbyCommand = true;
         void speakAndContinue("Yes?");
@@ -2233,7 +2258,7 @@ function startStandbyListening(statusMessage, isError = false) {
     if (mode !== "standby") return;
     scheduleStandbyRestart();
   };
-  setState("listening", statusMessage || "Standby mode on. Say “Alice” to begin.", isError);
+  setState("listening", statusMessage || "Standby mode on. Say “JARVIS” to begin.", isError);
   try {
     recognition.start();
   } catch {
@@ -2322,7 +2347,7 @@ function setMode(nextMode, announcement, isError = false) {
   } else if (nextMode === "conversation") {
     startConversationListening(`${message} Listening.`, isError);
   } else {
-    startStandbyListening("Standby mode on. Say “Alice” to begin.", isError);
+    startStandbyListening("Standby mode on. Say “JARVIS” to begin.", isError);
   }
 }
 
@@ -2372,7 +2397,7 @@ document.addEventListener("keydown", (event) => {
 $("#voice").addEventListener("change", (e) => {
   unlockAudio();
   store.set("aliceVoice", e.target.value);
-  void speakAndContinue("Hi, I’m Alice.");
+  void speakAndContinue("Hi, I’m JARVIS.");
 });
 
 function sendTyped() {
@@ -2433,7 +2458,7 @@ $("#new-chat").addEventListener("click", () => {
 
 /* ---------- particle orb ---------- */
 // A sphere of dots that breathes while idle, opens up while listening,
-// tightens while thinking and swells while Alice speaks.
+// tightens while thinking and swells while JARVIS speaks.
 const orbCanvas = $("#orb-canvas");
 const orbCtx = orbCanvas && typeof orbCanvas.getContext === "function" ? orbCanvas.getContext("2d") : null;
 const ORB_PRESETS = {

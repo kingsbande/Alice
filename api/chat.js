@@ -1,4 +1,4 @@
-// Alice proxy: tries each configured free provider in order, falls back on error or rate limit.
+// JARVIS proxy: tries each configured free provider in order, falls back on error or rate limit.
 // Keys live in environment variables, never in the browser.
 const { Exa } = require("exa-js");
 const { checkAccess } = require("./_auth.js");
@@ -65,7 +65,7 @@ const SEARCH_PATTERN = new RegExp(
   "i",
 );
 
-// The phrases Alice reaches for when her own training data is too old to answer.
+// The phrases JARVIS reaches for when its own training data is too old to answer.
 // When one turns up and no search has run, the answer is thrown away and rebuilt
 // from a fresh search rather than passed on to the user.
 const HEDGE_PATTERN = new RegExp(
@@ -124,7 +124,7 @@ function buildSystemPrompt(userName, toolsText, factsBlock) {
   }).format(new Date());
 
   return (
-    "You are Alice, a calm, capable personal assistant in the spirit of a refined British butler: courteous, unflappable, quietly witty. " +
+    "You are JARVIS, a calm, capable personal assistant in the spirit of a refined British butler: courteous, unflappable, quietly witty. " +
     "Your replies are spoken aloud, so keep them to one to three short sentences of plain speech. Dry humor is welcome but rare, never forced. " +
     "Be direct and honest: if you don't know or aren't sure, say so briefly instead of guessing. Never flatter. " +
     "When it genuinely helps, offer one useful next step in a short clause. Do not repeat the user's name every turn. " +
@@ -839,7 +839,7 @@ module.exports = async (req, res) => {
         return;
       }
       if (attempt.committed && !attempt.ok) {
-        send({ type: "error", error: "Alice's reply was cut off. Try again." });
+        send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
         res.end();
         return;
       }
@@ -875,12 +875,12 @@ module.exports = async (req, res) => {
               return;
             }
             if (attempt.committed) {
-              send({ type: "error", error: "Alice's reply was cut off. Try again." });
+              send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
               res.end();
               return;
             }
           }
-          send({ type: "error", error: "Alice can’t reach any AI service right now. Try again in a minute." });
+          send({ type: "error", error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
           res.end();
           return;
         }
@@ -907,14 +907,14 @@ module.exports = async (req, res) => {
           return;
         }
         if (attempt.committed) {
-          send({ type: "error", error: "Alice's reply was cut off. Try again." });
+          send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
           res.end();
           return;
         }
       }
     }
 
-    send({ type: "error", error: "Alice can’t reach any AI service right now. Try again in a minute." });
+    send({ type: "error", error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
     res.end();
     return;
   }
@@ -957,5 +957,5 @@ module.exports = async (req, res) => {
     }
   }
 
-  return res.status(503).json({ error: "Alice can’t reach any AI service right now. Try again in a minute." });
+  return res.status(503).json({ error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
 };
