@@ -109,7 +109,8 @@ It is on by default in Chrome and Edge. **Settings → Live voice** turns it off
 
 - Tap the orb to start a session, then simply talk; Gemini decides when to answer, so there is no mode to pick and the mode buttons are disabled while it is on. Tap the orb while JARVIS is speaking to cut it off, tap it again to end the session, and press Escape to interrupt.
 - Tools work as they do in text mode: `draft_email`, `pc_action` and `set_timer` produce the same cards, and nothing runs until you say yes or press **Confirm**. Spoken confirmation goes through `confirm_pending`, and shutdown/restart still demand the second "confirm shutdown" phrase.
-- The transcript of both sides appears in the live voice log. Live turns are not added to the saved chat transcript, and "remember that…" commands are a text-mode feature.
+- Switching to **Text** keeps the same session running, so a typed message is another turn in the conversation and comes back spoken in Gemini's voice, shown in both the chat log and the voice log. The mic button there starts or ends the session. If no session is running, the first typed message starts one, which asks for the microphone.
+- Live turns are not written to the saved chat transcript (reloading loses them), though "remember that…" typed in text mode is still handled by the browser before it reaches the session.
 - A session's token lasts 30 minutes. If the connection drops or the server asks the session to move, the client reconnects with the resumption handle it was given, which needs a fresh token.
 - `MAX_LIVE_SESSIONS_PER_DAY` (default `20`) caps token minting, and every reconnect mints one. Like the other caps it counts per warm serverless instance, not per account.
 - If the token endpoint is not configured or refuses, JARVIS falls back to the standard voice pipeline instead of leaving you without voice input.

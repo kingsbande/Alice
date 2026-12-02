@@ -876,9 +876,8 @@ function setView(nextView, options = {}) {
     button.setAttribute("aria-pressed", String(button.dataset.view === currentView));
   });
   store.set("aliceViewMode", currentView);
-  // The microphone belongs to the voice view: leaving it must not leave a live
-  // session listening in the background.
-  if (currentView === "text" && liveVoiceActive()) stopLiveVoice("Live voice off.");
+  // A live session follows you into text mode: typing there joins the same
+  // conversation, so switching views must not tear the session down.
   positionPending();
   if (!options.silent) announceStatus(currentView === "text" ? "Text mode." : "Voice mode.");
   if (currentView === "text") {
@@ -898,12 +897,13 @@ viewButtons.forEach((button) => {
 
 textMicButton.addEventListener("click", () => {
   unlockAudio();
-  if (state === "thinking" || streamInFlight) return;
-  setView("voice", { focus: true });
   if (liveVoiceEnabled()) {
-    if (!liveVoiceActive()) void startLiveVoice();
+    if (liveVoiceActive()) stopLiveVoice("Live voice off.");
+    else void startLiveVoice();
     return;
   }
+  if (state === "thinking" || streamInFlight) return;
+  setView("voice", { focus: true });
   if (state !== "listening") startTapListening();
 });
 
@@ -1984,7 +1984,8 @@ async function runPendingPcAction(options = {}) {
 
 function handleMessage(text, inputTiming = {}) {
   text = text.trim();
-  if (!text || state === "thinking" || streamInFlight) return;
+  if (!text) return;
+  if (!liveVoiceEnabled() && (state === "thinking" || streamInFlight)) return;
   if (mode === "conversation" && CONVERSATION_END_PATTERN.test(text)) {
     setMode("tap", "Conversation mode off.");
     return;
@@ -1992,6 +1993,11 @@ function handleMessage(text, inputTiming = {}) {
   if (rec) stopListening();
   stopSpeaking();
   if (!pendingItem && handleMemoryCommand(text)) return;
+  // With live voice on, a typed message is another turn in the same conversation.
+  if (liveVoiceEnabled()) {
+    sendLiveText(text);
+    return;
+  }
   if (
     !pendingItem &&
     pcControlEnabledInput.checked &&
@@ -2455,7 +2461,8 @@ $("#voice").addEventListener("change", (e) => {
 function sendTyped() {
   unlockAudio();
   const text = box.value;
-  if (!text.trim() || state === "thinking") return;
+  if (!text.trim()) return;
+  if (!liveVoiceEnabled() && (state === "thinking" || streamInFlight)) return;
   box.value = "";
   box.style.height = "";
   updateControls();
@@ -2551,11 +2558,11 @@ function handleLiveOrb() {
   stopLiveVoice("Live voice off.");
 }
 
-async function startLiveVoice() {
-  if (liveSession || state === "thinking" || streamInFlight) return;
+async function startLiveVoice(options = {}) {
+  if (liveSession || state === "thinking" || streamInFlight) return liveSession;
   if (!LIVE_SUPPORTED) {
     setState("idle", "Live voice needs Chrome or Edge, a microphone, and https or localhost.", true);
-    return;
+    return null;
   }
   unlockAudio();
   stopSpeaking();
@@ -2578,13 +2585,14 @@ async function startLiveVoice() {
     },
     onUserTranscript: (text, final) => {
       if (liveSession !== session) return;
-      if (final) mirrorLine("user", text);
+      // addLine also mirrors, so a live conversation reads the same in either view.
+      if (final) addLine("user", text);
       else if (state === "listening") statusEl.textContent = text;
     },
     onAssistantTranscript: (text, final) => {
       if (liveSession !== session) return;
       captionEl.textContent = final ? "" : text;
-      if (final) mirrorLine("alice", text);
+      if (final) addLine("alice", text);
     },
     onToolCall: (call) => handleLiveToolCall(call),
     onEnded: (message) => {
@@ -2597,6 +2605,7 @@ async function startLiveVoice() {
   liveSession = session;
   try {
     await session.start();
+    return session;
   } catch (error) {
     if (liveSession === session) liveSession = null;
     const message = (error && error.message) || "Live voice couldn’t start.";
@@ -2604,8 +2613,25 @@ async function startLiveVoice() {
     setState("idle", message, true);
     // A refusal here (no key, no microphone, old browser) must not cost the user
     // their voice input: the standard pipeline starts instead.
-    if (SR) startTapListening();
+    if (options.tapFallback !== false && SR) startTapListening();
+    return null;
   }
+}
+
+// Typed messages join the live conversation when it is on, so text mode speaks
+// back in Gemini's voice instead of switching to a different pipeline mid-chat.
+function sendLiveText(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  addLine("user", clean);
+  if (liveSession) {
+    liveSession.sendTurn(clean);
+    return;
+  }
+  void startLiveVoice({ tapFallback: false }).then((session) => {
+    if (session) session.sendTurn(clean);
+    else ask(clean, { source: "typed" });
+  });
 }
 
 function stopLiveVoice(reason) {

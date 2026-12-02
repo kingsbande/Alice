@@ -78,6 +78,8 @@
       this.inputBuffer = "";
       this.outputBuffer = "";
       this.sentAudioBytes = 0;
+      // Typed turns sent before the setup handshake finishes, in order.
+      this.pendingTurns = [];
       // Set by a tap-to-interrupt so the rest of a stopped answer is dropped, not
       // played a moment after the user asked for silence.
       this.muted = false;
@@ -200,6 +202,7 @@
           this.reconnectAttempts = 0;
           this.report("Live voice ready. Just talk.", false);
           this.setStatus("listening");
+          for (const text of this.pendingTurns.splice(0)) this.send(protocol.buildTurn(text));
         },
         onAudio: (data) => this.playAudio(data),
         onText: (part) => {
@@ -293,6 +296,11 @@
       const clean = String(text || "").trim();
       if (!clean) return false;
       this.muted = false;
+      // Typing can outrun the handshake; hold a few turns rather than dropping them.
+      if (!this.ready) {
+        if (this.pendingTurns.length < 5) this.pendingTurns.push(clean);
+        return false;
+      }
       return this.send(protocol.buildTurn(clean));
     }
 
@@ -485,6 +493,7 @@
       this.inputContext = null;
       this.outputContext = null;
       this.sources.clear();
+      this.pendingTurns.length = 0;
       this.nextStart = 0;
     }
 
