@@ -12,6 +12,11 @@ const modeIndicator = $("#mode-indicator"), standbyNotice = $("#standby-notice")
 const voiceEngineSelect = $("#voice-engine"), ttsAudio = new Audio();
 const voiceEngineStatus = $("#voice-engine-status");
 const pcControlEnabledInput = $("#pc-control-enabled"), pcHelperUrlInput = $("#pc-helper-url"), pcHelperTokenInput = $("#pc-helper-token");
+const liveToggle = $("#live-voice-enabled"), liveStatusEl = $("#live-voice-status");
+// live.js loads first and exposes window.AliceLive. When it is missing or the
+// browser cannot run it, every live path below collapses to the old behaviour.
+const LIVE_SUPPORTED = Boolean(window.AliceLive && window.AliceLive.supported());
+let liveSession = null;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "JARVIS is thinking…", speaking: "JARVIS is speaking. Tap the mic to talk." };
 const STATE_LABELS = { idle: "READY", listening: "LISTENING", thinking: "PROCESSING", speaking: "SPEAKING" };
@@ -89,9 +94,18 @@ function updateControls() {
 }
 
 function updateModeUI() {
+  const liveOn = liveVoiceEnabled();
   modeButtons.forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+    button.disabled = liveOn;
+    button.setAttribute("aria-pressed", String(!liveOn && button.dataset.mode === mode));
   });
+  if (liveOn) {
+    // A live session is hands-free for its whole life: there is no tap-or-standby
+    // choice to make, so the modes are shown as unavailable rather than lied about.
+    modeIndicator.hidden = false;
+    modeIndicator.textContent = "Live voice: hands-free";
+    return;
+  }
   const microphoneMayBeOpen = state === "listening" && (mode === "conversation" || mode === "standby");
   modeIndicator.hidden = !microphoneMayBeOpen;
   if (microphoneMayBeOpen) {
@@ -437,7 +451,7 @@ function renderDraftCard() {
   card.scrollIntoView({ block: "end", behavior: "smooth" });
 }
 
-function cancelPendingItem(announce) {
+function cancelPendingItem(announce, options = {}) {
   if (!pendingItem) return;
   if (pendingItem.name === "set_timer") stopTimer(false);
   pendingItem = null;
@@ -445,7 +459,7 @@ function cancelPendingItem(announce) {
   removeDraftCard();
   if (announce) addLine("user", announce);
   addLine("alice", "Cancelled.");
-  void speakAndContinue("Cancelled.");
+  if (options.announce !== false) sayToUser("Cancelled. Nothing was sent or run.");
 }
 
 /* ---------- timers ---------- */
@@ -862,6 +876,9 @@ function setView(nextView, options = {}) {
     button.setAttribute("aria-pressed", String(button.dataset.view === currentView));
   });
   store.set("aliceViewMode", currentView);
+  // The microphone belongs to the voice view: leaving it must not leave a live
+  // session listening in the background.
+  if (currentView === "text" && liveVoiceActive()) stopLiveVoice("Live voice off.");
   positionPending();
   if (!options.silent) announceStatus(currentView === "text" ? "Text mode." : "Voice mode.");
   if (currentView === "text") {
@@ -883,10 +900,19 @@ textMicButton.addEventListener("click", () => {
   unlockAudio();
   if (state === "thinking" || streamInFlight) return;
   setView("voice", { focus: true });
+  if (liveVoiceEnabled()) {
+    if (!liveVoiceActive()) void startLiveVoice();
+    return;
+  }
   if (state !== "listening") startTapListening();
 });
 
 setView(store.get("aliceViewMode") === "text" ? "text" : "voice", { silent: true });
+if (LIVE_SUPPORTED && liveToggle) {
+  // On by default, because a live session is the whole point of this voice mode;
+  // one tap in Settings puts the built-in tap voice back.
+  liveToggle.checked = store.get("aliceLiveVoice") !== "false";
+}
 
 const savedPcControlEnabled = store.get("alicePcControlEnabled") === "true";
 pcControlEnabledInput.checked = savedPcControlEnabled;
@@ -1264,6 +1290,9 @@ async function fetchFishAudioWithRetry(text, controllers, shouldCancel) {
 }
 
 function speak(text, timing = null) {
+  // A live session speaks with Gemini's own voice; browser speech would talk
+  // over it, so announcements go through the session instead.
+  if (liveVoiceActive()) return Promise.resolve();
   if (streamSpeech) teardownStreamSpeech();
   const previousCancel = activeSpeechCancel;
   activeSpeechCancel = null;
@@ -1379,6 +1408,10 @@ function speak(text, timing = null) {
 }
 
 function stopSpeaking() {
+  if (liveVoiceActive()) {
+    liveSession.interrupt();
+    return;
+  }
   const wasStreaming = Boolean(streamSpeech);
   if (wasStreaming) teardownStreamSpeech();
   if (activeSpeechCancel) activeSpeechCancel();
@@ -1390,6 +1423,7 @@ function stopSpeaking() {
 }
 
 function resumeListeningAfterSpeech() {
+  if (liveVoiceActive()) return;
   if (state === "thinking" || state === "speaking") return;
   if (mode === "conversation") startConversationListening();
   else if (mode === "standby") {
@@ -1841,11 +1875,12 @@ function validateDraftEmail(value) {
   return { recipient, subject, body };
 }
 
-async function sendPendingDraft() {
-  if (!pendingItem || pendingItem.name !== "draft_email" || state === "thinking" || streamInFlight) return;
+async function sendPendingDraft(options = {}) {
+  if (!pendingItem || pendingItem.name !== "draft_email" || state === "thinking" || streamInFlight) return false;
   unlockAudio();
   const draft = { ...pendingItem.args };
-  setState("thinking", "Sending email…");
+  const announce = options.announce !== false;
+  if (!liveVoiceActive()) setState("thinking", "Sending email…");
   try {
     const res = await authenticatedFetch("/api/send-email", {
       method: "POST",
@@ -1858,19 +1893,23 @@ async function sendPendingDraft() {
     editingDraft = false;
     removeDraftCard();
     addLine("alice", "Sent.");
-    void speakAndContinue("Sent.");
+    if (liveVoiceActive()) setState("listening");
+    if (announce) sayToUser("The email was sent.");
+    return true;
   } catch (error) {
+    if (liveVoiceActive()) setState("listening");
     setState("idle", error.message || "Email could not be sent. Try again.", true);
     if (mode === "conversation") startConversationListening(error.message, true);
     else if (mode === "standby") startStandbyListening(error.message, true);
+    return false;
   }
 }
 
-function confirmPendingPcAction() {
+function confirmPendingPcAction(options = {}) {
   if (!pendingItem || pendingItem.name !== "pc_action" || state === "thinking" || streamInFlight) return;
   if (PC_POWER_ACTIONS.includes(pendingItem.args.action)) {
     if (pendingItem.awaitingPowerConfirmation) {
-      void runPendingPcAction();
+      void runPendingPcAction(options);
       return;
     }
     pendingItem.awaitingPowerConfirmation = true;
@@ -1880,14 +1919,14 @@ function confirmPendingPcAction() {
       ? `This will immediately shut down your PC. Unsaved work may be lost. Say "${phrase}" or press Shut down now.`
       : `This will immediately restart your PC. Unsaved work may be lost. Say "${phrase}" or press Restart now.`;
     addLine("alice", message);
-    void speakAndContinue(message);
+    if (options.announce !== false) sayToUser(message);
     return;
   }
-  void runPendingPcAction();
+  void runPendingPcAction(options);
 }
 
-async function runPendingPcAction() {
-  if (!pendingItem || pendingItem.name !== "pc_action" || state === "thinking" || streamInFlight) return;
+async function runPendingPcAction(options = {}) {
+  if (!pendingItem || pendingItem.name !== "pc_action" || state === "thinking" || streamInFlight) return "";
   unlockAudio();
   const pcAction = validatePcAction(pendingItem.args);
   if (!pcAction) {
@@ -1895,6 +1934,7 @@ async function runPendingPcAction() {
     announceStatus("That PC action is no longer available.", true);
     return;
   }
+  const announce = options.announce !== false;
   pendingItem = null;
   editingDraft = false;
   removeDraftCard();
@@ -1937,7 +1977,9 @@ async function runPendingPcAction() {
   }
 
   addLine("alice", message);
-  void speakAndContinue(message);
+  if (liveVoiceActive()) setState("listening");
+  if (announce) sayToUser(message);
+  return message;
 }
 
 function handleMessage(text, inputTiming = {}) {
@@ -2311,6 +2353,7 @@ function startStandbyCommandListening() {
 }
 
 function setMode(nextMode, announcement, isError = false) {
+  if (liveVoiceEnabled()) return;
   if (nextMode === mode) return;
   if (nextMode !== "tap" && !SR) {
     stopListening();
@@ -2368,6 +2411,10 @@ $("#dismiss-standby-notice").addEventListener("click", () => {
 
 orb.addEventListener("click", () => {
   unlockAudio();
+  if (liveVoiceEnabled()) {
+    handleLiveOrb();
+    return;
+  }
   if (state === "thinking") return;
   if (state === "listening") {
     if (mode === "conversation") setMode("tap", "Conversation mode off.");
@@ -2389,6 +2436,11 @@ orb.addEventListener("click", () => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (liveVoiceActive()) {
+    if (liveSession.status === "speaking") liveSession.interrupt();
+    else stopLiveVoice("Live voice off.");
+    return;
+  }
   if (state === "speaking") stopSpeaking();
   if (mode !== "tap") setMode("tap", "Hands-free mode off.");
   else if (state === "listening") stopListening();
@@ -2439,6 +2491,7 @@ $("#new-chat").addEventListener("click", () => {
   }
   stopListening();
   stopSpeaking();
+  if (liveVoiceActive()) stopLiveVoice("Live voice off.");
   streamInFlight = false;
   clearHistory();
   pendingItem = null;
@@ -2455,6 +2508,195 @@ $("#new-chat").addEventListener("click", () => {
   if (mode === "conversation") startConversationListening();
   else if (mode === "standby") startStandbyListening();
 });
+
+/* ---------- live voice ---------- */
+// One Gemini Live session per tap. The server decides the model, the voice, the
+// instruction and the tools; the browser only carries audio and shows the cards.
+// If anything fails to start, the old tap-and-transcribe path takes over, so a
+// missing key or a blocked microphone is an inconvenience rather than a dead end.
+function liveVoiceEnabled() {
+  return Boolean(LIVE_SUPPORTED && liveToggle && liveToggle.checked);
+}
+
+function liveVoiceActive() {
+  return Boolean(liveSession && liveSession.active);
+}
+
+// Anything JARVIS needs to say without the model's help (a result, a warning)
+// goes into the live conversation so it is spoken in Gemini's voice.
+function sayToUser(text, timing = null) {
+  if (liveVoiceActive() && typeof liveSession.sendTurn === "function") {
+    liveSession.sendTurn(text);
+    return;
+  }
+  void speakAndContinue(text, timing);
+}
+
+function liveStatusText() {
+  if (!LIVE_SUPPORTED) return "Live voice: needs Chrome or Edge, a microphone, and https or localhost.";
+  return liveVoiceEnabled()
+    ? "Live voice: ready. Tap the orb and talk."
+    : "Live voice: off. The built-in tap voice is used instead.";
+}
+
+function handleLiveOrb() {
+  if (!liveVoiceActive()) {
+    void startLiveVoice();
+    return;
+  }
+  if (liveSession.status === "speaking") {
+    liveSession.interrupt();
+    return;
+  }
+  stopLiveVoice("Live voice off.");
+}
+
+async function startLiveVoice() {
+  if (liveSession || state === "thinking" || streamInFlight) return;
+  if (!LIVE_SUPPORTED) {
+    setState("idle", "Live voice needs Chrome or Edge, a microphone, and https or localhost.", true);
+    return;
+  }
+  unlockAudio();
+  stopSpeaking();
+  if (rec) stopListening();
+
+  const session = window.AliceLive.create({
+    getUserName,
+    getPcEnabled: () => pcControlEnabledInput.checked,
+    onState: (next) => {
+      if (liveSession !== session) return;
+      if (liveStatusEl) liveStatusEl.textContent = `Live voice: ${next}`;
+      if (next === "listening") setState("listening", "Listening. Just talk.");
+      else if (next === "speaking") setState("speaking");
+      else if (next === "connecting") setState("thinking", "Connecting live voice…");
+      else setState("idle");
+    },
+    onStatus: (message, isError) => {
+      if (liveSession !== session) return;
+      announceStatus(message, isError === true);
+    },
+    onUserTranscript: (text, final) => {
+      if (liveSession !== session) return;
+      if (final) mirrorLine("user", text);
+      else if (state === "listening") statusEl.textContent = text;
+    },
+    onAssistantTranscript: (text, final) => {
+      if (liveSession !== session) return;
+      captionEl.textContent = final ? "" : text;
+      if (final) mirrorLine("alice", text);
+    },
+    onToolCall: (call) => handleLiveToolCall(call),
+    onEnded: (message) => {
+      if (liveSession === session) liveSession = null;
+      captionEl.textContent = "";
+      setState("idle", message || "Live voice off.");
+    },
+  });
+
+  liveSession = session;
+  try {
+    await session.start();
+  } catch (error) {
+    if (liveSession === session) liveSession = null;
+    const message = (error && error.message) || "Live voice couldn’t start.";
+    if (liveStatusEl) liveStatusEl.textContent = `Live voice: ${message}`;
+    setState("idle", message, true);
+    // A refusal here (no key, no microphone, old browser) must not cost the user
+    // their voice input: the standard pipeline starts instead.
+    if (SR) startTapListening();
+  }
+}
+
+function stopLiveVoice(reason) {
+  const session = liveSession;
+  if (!session) {
+    setState("idle", reason || "Live voice off.");
+    return;
+  }
+  session.stop(reason);
+}
+
+// Every proposal is re-checked in the browser against the live PC capabilities,
+// exactly as the confirmed chat flow does. Nothing here runs on the model's word.
+async function handleLiveToolCall(call) {
+  const name = call && call.name;
+  const args = (call && call.args) || {};
+
+  if (name === "draft_email") {
+    const draft = validateDraftEmail(args);
+    if (!draft) return { result: "invalid_draft" };
+    pendingItem = { name: "draft_email", args: draft };
+    editingDraft = false;
+    renderDraftCard();
+    announceStatus("Draft ready. Confirm to send.");
+    return { result: "The draft is on screen and waiting for the user's answer. Do not say it was sent." };
+  }
+
+  if (name === "pc_action") {
+    if (!pcControlEnabledInput.checked) return { result: "PC control is off; ask the user to enable it in Settings." };
+    if (!pcCapabilities) return { result: "The PC helper is unreachable; ask the user to start it." };
+    const action = validatePcAction(args);
+    if (!action) return { result: "That action is not available on this PC." };
+    pendingItem = { name: "pc_action", args: action };
+    editingDraft = false;
+    renderDraftCard();
+    return { result: "Shown to the user for confirmation. Do not say it happened." };
+  }
+
+  if (name === "set_timer") {
+    const seconds = Number(args.seconds);
+    if (!Number.isFinite(seconds) || seconds < 5 || seconds > 3 * 60 * 60) return { result: "invalid_duration" };
+    const label = typeof args.label === "string" ? args.label.trim().slice(0, 80) : "";
+    startTimer({ seconds: Math.round(seconds), label });
+    return { result: "Timer started." };
+  }
+
+  if (name === "confirm_pending") return resolvePendingByVoice(args.decision);
+
+  return { result: "unsupported" };
+}
+
+// Spoken confirmation. The model asks for a yes or no; this is where that answer
+// becomes an action, with the same checks and the same two-step shutdown guard
+// as the on-screen buttons.
+async function resolvePendingByVoice(decision) {
+  if (!pendingItem) return { result: "nothing_pending" };
+  if (decision === "cancel") {
+    cancelPendingItem(false, { announce: false });
+    return { result: "cancelled" };
+  }
+  if (pendingItem.name === "draft_email") {
+    if (editingDraft) return { result: "The user is still editing the draft; wait for them to save it." };
+    const sent = await sendPendingDraft({ announce: false });
+    return { result: sent ? "sent" : "could not be sent" };
+  }
+  if (pendingItem.name === "pc_action") {
+    const needsSecondStep =
+      PC_POWER_ACTIONS.includes(pendingItem.args.action) && !pendingItem.awaitingPowerConfirmation;
+    if (needsSecondStep) {
+      confirmPendingPcAction({ announce: false });
+      const phrase = `confirm ${pendingItem.args.action}`;
+      return { result: `Power action needs a second confirmation: ask the user to say "${phrase}".` };
+    }
+    const message = await runPendingPcAction({ announce: false });
+    return { result: message || "done" };
+  }
+  return { result: "nothing_pending" };
+}
+
+if (liveToggle) {
+  liveToggle.disabled = !LIVE_SUPPORTED;
+  if (!LIVE_SUPPORTED) liveToggle.checked = false;
+  liveStatusEl.textContent = liveStatusText();
+  liveToggle.addEventListener("change", () => {
+    store.set("aliceLiveVoice", String(liveToggle.checked));
+    if (!liveToggle.checked) stopLiveVoice("Live voice off.");
+    liveStatusEl.textContent = liveStatusText();
+    updateModeUI();
+  });
+}
+updateModeUI();
 
 /* ---------- particle orb ---------- */
 // A sphere of dots that breathes while idle, opens up while listening,

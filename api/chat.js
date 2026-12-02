@@ -3,6 +3,7 @@
 const { Exa } = require("exa-js");
 const { checkAccess } = require("./_auth.js");
 const { buildFactsBlock, getFacts, isValidDeviceId } = require("./_memory.js");
+const { JARVIS_PERSONA, sanitizeUserName } = require("./_persona.js");
 const {
   TOOLS_BY_NAME,
   sanitizePcCapabilities,
@@ -105,15 +106,6 @@ const searchCache = new Map();
 const weatherCache = new Map();
 const WEATHER_PATTERN = /\b(?:weather|forecast|temperature|rain|snow)\b/i;
 const LOCATION_QUESTION_PATTERN = /\b(?:which|what)\s+(?:city|town)\b/i;
-function sanitizeUserName(value) {
-  if (typeof value !== "string") return "";
-
-  return [...value.normalize("NFC").replace(/[^\p{L}\p{N} '.\-\u2019]/gu, "").trim()]
-    .slice(0, 30)
-    .join("")
-    .trim();
-}
-
 function buildSystemPrompt(userName, toolsText, factsBlock) {
   const today = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Blantyre",
@@ -124,11 +116,7 @@ function buildSystemPrompt(userName, toolsText, factsBlock) {
   }).format(new Date());
 
   return (
-    "You are JARVIS, a calm, capable personal assistant in the spirit of a refined British butler: courteous, unflappable, quietly witty. " +
-    "Your replies are spoken aloud, so keep them to one to three short sentences of plain speech. Dry humor is welcome but rare, never forced. " +
-    "Be direct and honest: if you don't know or aren't sure, say so briefly instead of guessing. Never flatter. " +
-    "When it genuinely helps, offer one useful next step in a short clause. Do not repeat the user's name every turn. " +
-    "No markdown, lists, emojis or URLs. Reply in the language the user writes in.\n" +
+    JARVIS_PERSONA +
     `Today's date is ${today}. Treat your own knowledge as possibly out of date for anything after your training.\n` +
     "Never offer to search the web or say you can't search. When web results are provided, answer from them and treat them as more reliable than your own memory. " +
     "If no web results are provided and the question is about something current (a role holder, news, prices, scores), say briefly that your information may be out of date, and put that caveat at the very start of the reply.\n" +

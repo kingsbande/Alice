@@ -54,6 +54,8 @@
             <option value="builtin">Built-in only</option>
           </select>
           <p id="voice-engine-status" role="status" aria-live="polite">Voice: Not used yet</p>
+          <label for="live-voice-enabled"><input id="live-voice-enabled" type="checkbox">Live voice (Gemini Live)</label>
+          <p id="live-voice-status" role="status" aria-live="polite">Live voice: checking…</p>
           <label for="pc-control-enabled"><input id="pc-control-enabled" type="checkbox">PC control</label>
           <label for="pc-helper-url">PC helper URL</label>
           <input id="pc-helper-url" type="url" value="http://127.0.0.1:8765" autocomplete="url" spellcheck="false">
@@ -171,6 +173,8 @@
   </form>
 </section>
 
+<script src="./live-protocol.js" defer></script>
+<script src="./live.js" defer></script>
 <script src="./app.js" defer></script>
 </body>
 </html>

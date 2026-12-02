@@ -6,6 +6,8 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
 - `index.html`: the whole UI. Tap the orb to talk, or type.
 - `api/chat.js`: Vercel serverless function. Tries Gemini, then Groq, then OpenRouter.
 - `api/_tools.js`: the tool registry — every tool, its schema, validation and wording in one place.
+- `api/live-token.js`: mints a short-lived Live API token and locks the session's model, voice, instruction and tools on the server.
+- `live.js` + `live-protocol.js` + `live-worklet.js`: the Live voice client — socket, 16 kHz microphone capture, 24 kHz playback, barge-in, and tool confirmation.
 - `api/speak.js`: protected Fish Audio text-to-speech proxy with built-in voice fallback in the browser.
 - `api/send-email.js`: sends a confirmed draft to a contact using Gmail SMTP.
 - `api/memory.js` + `api/_memory.js`: durable conversation and remembered facts, stored in Upstash Redis.
@@ -30,6 +32,10 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
    - `FISH_MODEL` (optional; defaults to `s2.1-pro-free`)
    - `FISH_VOICE_ID` (optional; Fish Audio voice model/reference id)
    - `MAX_TTS_CHARS_PER_DAY` (optional; defaults to `20000` characters per serverless instance)
+   - `GEMINI_LIVE_MODEL` (optional; defaults to `gemini-3.8-live`)
+   - `GEMINI_LIVE_VOICE` (optional; defaults to `Kore`)
+   - `GEMINI_LIVE_SEARCH` (optional; set to `true` to allow Google Search grounding in a live session)
+   - `MAX_LIVE_SESSIONS_PER_DAY` (optional; defaults to `20` live sessions per serverless instance)
 4. Redeploy, then open the site in Chrome or Edge.
 
 Set `CONTACTS_JSON` in Vercel's environment-variable settings, not in Git. For local `vercel dev`, keep it and the other secrets in your ignored `.env` file and never commit that file. JARVIS sends only to names in this contact map; it cannot read email. The model sees contact names, not the mapped email addresses.
@@ -96,6 +102,18 @@ JARVIS starts in **Tap** mode on every page load. **Conversation** mode listens 
 
 **Standby** listens for the wake word "JARVIS" and ignores other speech. Saying "Wake up, JARVIS" produces a time-appropriate greeting, reports the browser's network and voice checks, then listens for your request. Standby keeps the microphone open, and your browser may send audio to its speech service while it runs. Turn it off when you don't need it. It works only while the tab is open, and continuous listening can be unreliable in mobile browsers.
 
+## Live voice
+**Voice** mode can run as a single Gemini Live session instead of transcribe-then-reply. The server builds the session — model, voice, persona, tools and whether Google Search grounding is on — and hands the browser a token that is valid for one session and cannot be widened. The browser only carries audio: 16 kHz microphone PCM up, 24 kHz speech down.
+
+It is on by default in Chrome and Edge. **Settings → Live voice** turns it off and gives you back the built-in tap voice, the three listening modes, and browser speech output. Live voice needs a microphone, and the page must be on `https` or `localhost`.
+
+- Tap the orb to start a session, then simply talk; Gemini decides when to answer, so there is no mode to pick and the mode buttons are disabled while it is on. Tap the orb while JARVIS is speaking to cut it off, tap it again to end the session, and press Escape to interrupt.
+- Tools work as they do in text mode: `draft_email`, `pc_action` and `set_timer` produce the same cards, and nothing runs until you say yes or press **Confirm**. Spoken confirmation goes through `confirm_pending`, and shutdown/restart still demand the second "confirm shutdown" phrase.
+- The transcript of both sides appears in the live voice log. Live turns are not added to the saved chat transcript, and "remember that…" commands are a text-mode feature.
+- A session's token lasts 30 minutes. If the connection drops or the server asks the session to move, the client reconnects with the resumption handle it was given, which needs a fresh token.
+- `MAX_LIVE_SESSIONS_PER_DAY` (default `20`) caps token minting, and every reconnect mints one. Like the other caps it counts per warm serverless instance, not per account.
+- If the token endpoint is not configured or refuses, JARVIS falls back to the standard voice pipeline instead of leaving you without voice input.
+
 ## Optional overrides
 Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODEL` or `OPENROUTER_MODEL` to a current free model.
 
@@ -121,6 +139,15 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 12. Use Conversation mode and verify listening resumes after the spoken reply.
 13. Select **Built-in only**, send a message, and verify that no request is made to `/api/speak`.
 14. Set `MAX_TTS_CHARS_PER_DAY` to a small value, exceed it, and verify the daily character-limit notice appears while JARVIS continues speaking with the built-in voice.
+
+### Live voice
+1. With **Live voice** on, tap the orb and allow the microphone; after a moment the state shows LISTENING. Speak and confirm JARVIS answers in its own voice.
+2. Tap the orb while it is speaking; the audio must stop immediately and the orb return to listening.
+3. Ask for an email draft; confirm the card appears, then say "cancel" and verify nothing is sent and the card disappears.
+4. Set a five-second timer by voice and confirm it counts down in the card.
+5. Turn **Live voice** off in Settings and verify the three listening modes come back and no WebSocket is created.
+6. Block the microphone in the browser, reload, and tap the orb; JARVIS should say the microphone is blocked and fall back to the built-in voice rather than going silent.
+7. Remove `GEMINI_API_KEY`, restart the server, and tap the orb; the token endpoint returns `live_not_configured` and the standard voice path takes over.
 
 ### Memory
 1. Ask a question, reload the page, and verify the conversation comes back.
