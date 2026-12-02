@@ -173,12 +173,14 @@ function mirrorLine(role, text) {
   voiceLog.scrollTop = voiceLog.scrollHeight;
 }
 
-function addLine(role, text) {
+function addLine(role, text, options = {}) {
   welcome.hidden = true;
   const p = document.createElement("p");
   p.className = role; p.textContent = text;
   log.append(p);
-  mirrorLine(role, text);
+  // A live voice turn is kept for the text view only: the voice screen stays
+  // voice-only, with no transcript panel and no captions.
+  if (options.mirror !== false) mirrorLine(role, text);
   p.scrollIntoView({ block: "end", behavior: "smooth" });
 }
 
@@ -2585,14 +2587,14 @@ async function startLiveVoice(options = {}) {
     },
     onUserTranscript: (text, final) => {
       if (liveSession !== session) return;
-      // addLine also mirrors, so a live conversation reads the same in either view.
-      if (final) addLine("user", text);
+      if (final) addLine("user", text, { mirror: false });
       else if (state === "listening") statusEl.textContent = text;
     },
     onAssistantTranscript: (text, final) => {
       if (liveSession !== session) return;
-      captionEl.textContent = final ? "" : text;
-      if (final) addLine("alice", text);
+      // No captions in voice mode: the text belongs to the Text view.
+      captionEl.textContent = "";
+      if (final) addLine("alice", text, { mirror: false });
     },
     onToolCall: (call) => handleLiveToolCall(call),
     onEnded: (message) => {
@@ -2623,7 +2625,7 @@ async function startLiveVoice(options = {}) {
 function sendLiveText(text) {
   const clean = String(text || "").trim();
   if (!clean) return;
-  addLine("user", clean);
+  addLine("user", clean, { mirror: false });
   if (liveSession) {
     liveSession.sendTurn(clean);
     return;
