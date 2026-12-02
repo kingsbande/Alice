@@ -2650,11 +2650,30 @@ function stopLiveVoice(reason) {
 async function handleLiveToolCall(call) {
   const name = call && call.name;
   const args = (call && call.args) || {};
+  const batch = call && call.batch;
+
+  if (name === "web_search") {
+    const query = typeof args.query === "string" ? args.query.trim().slice(0, 300) : "";
+    if (!query) return { result: "empty_query" };
+    try {
+      const res = await authenticatedFetch("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { result: "Search is unavailable right now; tell the user that instead of guessing." };
+      if (!data.summary) return { result: "No results came back; say you are not sure rather than guessing." };
+      return { result: data.summary };
+    } catch {
+      return { result: "Search failed; tell the user search is unavailable right now." };
+    }
+  }
 
   if (name === "draft_email") {
     const draft = validateDraftEmail(args);
     if (!draft) return { result: "invalid_draft" };
-    pendingItem = { name: "draft_email", args: draft };
+    pendingItem = { name: "draft_email", args: draft, liveBatch: batch };
     editingDraft = false;
     renderDraftCard();
     announceStatus("Draft ready. Confirm to send.");
@@ -2666,7 +2685,7 @@ async function handleLiveToolCall(call) {
     if (!pcCapabilities) return { result: "The PC helper is unreachable; ask the user to start it." };
     const action = validatePcAction(args);
     if (!action) return { result: "That action is not available on this PC." };
-    pendingItem = { name: "pc_action", args: action };
+    pendingItem = { name: "pc_action", args: action, liveBatch: batch };
     editingDraft = false;
     renderDraftCard();
     return { result: "Shown to the user for confirmation. Do not say it happened." };
@@ -2680,7 +2699,7 @@ async function handleLiveToolCall(call) {
     return { result: "Timer started." };
   }
 
-  if (name === "confirm_pending") return resolvePendingByVoice(args.decision);
+  if (name === "confirm_pending") return resolvePendingByVoice(args.decision, batch);
 
   return { result: "unsupported" };
 }
@@ -2688,8 +2707,14 @@ async function handleLiveToolCall(call) {
 // Spoken confirmation. The model asks for a yes or no; this is where that answer
 // becomes an action, with the same checks and the same two-step shutdown guard
 // as the on-screen buttons.
-async function resolvePendingByVoice(decision) {
+async function resolvePendingByVoice(decision, batch) {
   if (!pendingItem) return { result: "nothing_pending" };
+  // A card proposed in this same tool batch cannot be confirmed by this same tool
+  // batch: the user has not been asked yet. This is what stops "open youtube"
+  // from proposing and confirming in one breath.
+  if (Number.isSafeInteger(batch) && pendingItem.liveBatch === batch) {
+    return { result: "The card was just shown and the user has not answered. Ask them before calling this again." };
+  }
   if (decision === "cancel") {
     cancelPendingItem(false, { announce: false });
     return { result: "cancelled" };
@@ -2708,7 +2733,7 @@ async function resolvePendingByVoice(decision) {
       return { result: `Power action needs a second confirmation: ask the user to say "${phrase}".` };
     }
     const message = await runPendingPcAction({ announce: false });
-    return { result: message || "done" };
+    return { result: message || "The action could not be completed." };
   }
   return { result: "nothing_pending" };
 }

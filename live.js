@@ -80,6 +80,9 @@
       this.sentAudioBytes = 0;
       // Typed turns sent before the setup handshake finishes, in order.
       this.pendingTurns = [];
+      // One id per incoming toolCall batch, so a confirm in the same batch as the
+      // proposal it would run can be refused rather than acted on.
+      this.toolBatchId = 0;
       // Set by a tap-to-interrupt so the rest of a stopped answer is dropped, not
       // played a moment after the user asked for silence.
       this.muted = false;
@@ -172,11 +175,19 @@
         if (this.closedByUser) return;
         this.report("Live voice connection failed.", true);
       });
-      socket.addEventListener("close", () => {
+      socket.addEventListener("close", (event) => {
         if (this.socket !== socket) return;
         this.ready = false;
         this.socket = null;
         if (this.closedByUser) return;
+        // A quota refusal is not a dropped connection: retrying would only mint
+        // more tokens against the same exhausted plan.
+        const reason = String((event && event.reason) || "");
+        if ((event && event.code === 1011) || /quota|resource[_ ]?exhausted/i.test(reason)) {
+          this.report("Live voice is out of Gemini quota. The built-in voice still works.", true);
+          this.stop("Live voice quota reached. Using the built-in voice.");
+          return;
+        }
         this.scheduleReconnect("Live voice dropped. Reconnecting…");
       });
     }
@@ -375,6 +386,7 @@
     }
 
     async runToolCalls(calls) {
+      const batch = (this.toolBatchId += 1);
       const responses = [];
       for (const call of calls) {
         let response = { result: "unsupported" };
@@ -384,6 +396,7 @@
               id: call.id,
               name: call.name,
               args: protocol.functionCallArgs(call),
+              batch,
             });
           }
         } catch (error) {

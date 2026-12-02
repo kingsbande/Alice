@@ -95,6 +95,8 @@ function buildInstruction(userName) {
     (userName ? `\nThe user prefers to be addressed as "${userName}". Use it occasionally, not in every reply.` : "") +
     "\nYou are speaking out loud: use short, natural sentences and never read out markdown, lists, symbols or emoji. " +
     "Reply in the language the user speaks. " +
+    "For anything that changes — news, prices, scores, who currently holds a role, today's events — call web_search before answering, " +
+    "and never say you lack real-time information without trying it. " +
     "You can never send email or control the PC yourself; call the tools and the user will confirm. " +
     "Never say an email was sent or an action was done until a tool tells you it happened. " +
     "When a draft or PC action is on screen, ask for a plain yes or no, then call confirm_pending: " +
@@ -173,11 +175,27 @@ function confirmPendingDeclaration() {
   };
 }
 
+// Live voice has no chat pipeline behind it, so search travels as a tool call back
+// to /api/search rather than depending on the model's own grounding.
+function webSearchDeclaration() {
+  return {
+    name: "web_search",
+    description:
+      "Search the web for current facts: news, prices, scores, weather elsewhere, who holds a role now, anything that may have changed recently. Always try it before saying you cannot access real-time information.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "A short search query, for example latest AI news." },
+      },
+      required: ["query"],
+    },
+  };
+}
+
 function buildTools({ pcEnabled, search }) {
+  const declarations = [webSearchDeclaration()];
   const draft = TOOLS_BY_NAME.get("draft_email");
-  const declarations = [
-    { name: draft.name, description: draft.description, parameters: toLiveSchema(draft.parameters) },
-  ];
+  declarations.push({ name: draft.name, description: draft.description, parameters: toLiveSchema(draft.parameters) });
 
   // A timer needs nothing from the server, so it can run as soon as it is asked for.
   const timer = TOOLS_BY_NAME.get("set_timer");
