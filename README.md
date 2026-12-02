@@ -24,6 +24,7 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
    - `EXA_API_KEY` (optional; enables web search for time-sensitive questions, used first)
    - `TAVILY_API_KEY` (optional; the fallback search provider when Exa is missing or fails)
    - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (optional; enable permanent memory)
+   - `PHONE_CONTACTS_JSON` (contact names mapped to phone numbers, for example `{"mr banda":"+265999123456"}`; needed for calling)
    - `CONTACTS_JSON` (contact names mapped to email addresses, for example `{"mr banda":"banda@example.com"}`)
    - `SMTP_USER` (the Gmail address that sends the email)
    - `SMTP_APP_PASSWORD` (a Google app password, not your Google account password)
@@ -52,6 +53,11 @@ Web search runs in two situations, and neither needs a key beyond one of the sea
 Exa is tried first through the official `exa-js` SDK, requesting highlights rather than whole pages so the snippets stay short enough to read aloud; if it has no key, returns nothing usable, or errors, Tavily answers instead. Results are cached for five minutes per question — a search is never repeated for the same wording — and an empty search is never cached so a brief outage doesn't stick. The `searched` field in the `/api/chat` response indicates whether results were used. Both providers' free allowances can change, so check your Exa and Tavily dashboards for current limits.
 
 Weather questions use live observations and a three-day forecast from Open-Meteo instead of web-search snippets. JARVIS asks for a city or town and country when the request doesn't include a location. No Open-Meteo API key is required.
+
+## Phone calls
+JARVIS can hand a call to your phone, never make one itself. Ask it to "call Mr Banda": it resolves the name on the server, shows a card with the number, and only after you press **Call** (or say "yes") does your dialer open with the number ready. JARVIS is not on the call and cannot speak or hang up.
+
+Numbers live in `PHONE_CONTACTS_JSON` on the server and are handed to the browser only after you agree to the card, so the model never sees a number and cannot invent one. Names are matched ignoring case and extra spacing; a contact without a dialable number is never offered. On a desktop without a dialer nothing may happen when the card is confirmed — the number stays on the card so you can dial it yourself, and **Cancel** always just discards the card.
 
 ## Tools
 Every tool JARVIS can use is declared in one file, [api/_tools.js](./api/_tools.js): its JSON schema, when it is offered, how a proposal is validated, and what JARVIS says about it. Adding a tool is one entry there plus, for a browser tool, one card in `app.js`.
@@ -142,6 +148,11 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 12. Use Conversation mode and verify listening resumes after the spoken reply.
 13. Select **Built-in only**, send a message, and verify that no request is made to `/api/speak`.
 14. Set `MAX_TTS_CHARS_PER_DAY` to a small value, exceed it, and verify the daily character-limit notice appears while JARVIS continues speaking with the built-in voice.
+
+### Phone calls
+1. Ask "call Mr Banda" with that name in `PHONE_CONTACTS_JSON`; confirm the card shows the number and that nothing dials until you press **Call**.
+2. Ask for a contact that is not configured; JARVIS should say there is no number for it and no card should appear.
+3. Ask to call a number directly, such as "call 0999 000 111"; the request must be refused because only contact names are accepted.
 
 ### Live voice
 1. With **Live voice** on, tap the orb and allow the microphone; after a moment the state shows LISTENING. Speak and confirm JARVIS answers in its own voice.

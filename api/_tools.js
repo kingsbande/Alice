@@ -87,8 +87,8 @@ const PC_ACTION_QUESTIONS = {
   type_text: (target, text) => `Shall I type "${preview(text)}" into the window in front?`,
   clipboard_copy: (target, text) => `Shall I copy "${preview(text)}" to the clipboard?`,
   clipboard_paste: () => "Shall I paste what is on the clipboard?",
-  shutdown: () => "Shall I shut down your PC?",
-  restart: () => "Shall I restart your PC?",
+  shutdown: () => "Shall I shut down the System?",
+  restart: () => "Shall I restart the system?",
 };
 
 function preview(text) {
@@ -207,6 +207,17 @@ function validatePcAction(value, capabilities) {
 }
 
 /* ---------- email ---------- */
+
+// A name only. A model that puts a number here would write a phone number into the
+// transcript, and the number itself is resolved server-side after the user agrees.
+function validateCallContact(value) {
+  if (typeof value !== "string") return null;
+  const contact = value.trim().replace(/\s+/g, " ");
+  if (contact.length < 2 || contact.length > 120) return null;
+  if (/[0-9@]/.test(contact)) return null;
+  if (!/^\p{L}[\p{L} '.\-]*$/u.test(contact)) return null;
+  return { contact };
+}
 
 function validateDraftEmail(value) {
   if (
@@ -509,6 +520,24 @@ const TOOLS = [
     describe: (draft) => `I've drafted an email to ${draft.recipient}. Say send to send it, or tell me what to change.`,
   },
   {
+    name: "call_contact",
+    mode: "client",
+    confirm: true,
+    prompt: "To start a phone call, call call_contact with the contact's name, never a phone number. You cannot dial, speak on the call, or hang up; the phone is handed to the user after they confirm.",
+    when: ({ message }) => /\b(?:call|phone|ring|dial)\b/i.test(message),
+    description: "Hand a phone call to the user's own phone. The user must confirm first, and JARVIS never speaks on the call.",
+    parameters: {
+      type: "object",
+      properties: {
+        contact: { type: "string", description: "The contact's name, never a phone number." },
+      },
+      required: ["contact"],
+      additionalProperties: false,
+    },
+    validate: (value) => validateCallContact(value && value.contact),
+    describe: (call) => `Shall I call ${call.contact}?`,
+  },
+  {
     name: "pc_action",
     mode: "client",
     confirm: true,
@@ -651,6 +680,7 @@ module.exports = {
   selectTools,
   toolPrompts,
   toolSchemas,
+  validateCallContact,
   validateDraftEmail,
   validatePcAction,
   validatePcActionUrl,

@@ -79,6 +79,7 @@ const PC_POWER_ACTIONS = ["shutdown", "restart"];
 const CLIENT_TOOLS = {
   draft_email: { label: "Email draft", run: sendPendingDraft },
   pc_action: { label: "Confirm PC action", run: confirmPendingPcAction },
+  call_contact: { label: "Confirm call", run: dialPendingContact },
   set_timer: { label: "Timer", run: () => {} },
 };
 const CONVERSATION_END_PATTERN = /^(?:goodbye|that's all|stop listening|thank you,? that's all)\b/i;
@@ -300,6 +301,7 @@ function renderDraftCard() {
   const toolName = pendingItem.name;
   const isEmailDraft = toolName === "draft_email";
   const isPcAction = toolName === "pc_action";
+  const isCallContact = toolName === "call_contact";
   const pendingDraft = isEmailDraft ? pendingItem.args : null;
   const label = (CLIENT_TOOLS[toolName] && CLIENT_TOOLS[toolName].label) || "Action";
   card.setAttribute("aria-label", isPcAction ? "PC action confirmation" : `${label} card`);
@@ -422,6 +424,44 @@ function renderDraftCard() {
     cancel.addEventListener("click", () => cancelPendingItem(false));
     actions.append(confirm, cancel);
     card.append(actions);
+  } else if (isCallContact) {
+    const details = document.createElement("div");
+    addDraftField(details, "Contact", pendingItem.args.contact);
+    if (pendingItem.number) addDraftField(details, "Number", pendingItem.number, "draft-body");
+    const note = document.createElement("p");
+    note.textContent = pendingItem.error || (pendingItem.number
+      ? "Confirming opens your phone with this number ready to dial. JARVIS is not on the call."
+      : "Looking up the number…");
+    details.append(note);
+    card.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const dial = document.createElement("button");
+    dial.type = "button";
+    dial.className = "primary";
+    dial.textContent = pendingItem.error ? "Try again" : "Call";
+    // Nothing is dialled until the number is in hand and the user presses Call.
+    dial.disabled = !pendingItem.tel && !pendingItem.error;
+    dial.addEventListener("click", () => {
+      if (!pendingItem) return;
+      if (!pendingItem.tel && pendingItem.error) {
+        pendingItem.error = "";
+        void resolveContactNumber(pendingItem);
+        return;
+      }
+      dialPendingContact();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => cancelPendingItem(false));
+    actions.append(dial, cancel);
+    card.append(actions);
+
+    if (!pendingItem.number && !pendingItem.error && !pendingItem.lookingUp) {
+      void resolveContactNumber(pendingItem);
+    }
   } else if (toolName === "set_timer") {
     const details = document.createElement("div");
     const timer = pendingItem.timer;
@@ -1849,6 +1889,10 @@ function validateClientTool(tool) {
     const action = validatePcAction(args);
     return action ? { name: "pc_action", args: action } : null;
   }
+  if (tool.name === "call_contact") {
+    const contact = validateCallContact(args && args.contact);
+    return contact ? { name: "call_contact", args: contact } : null;
+  }
   if (tool.name === "set_timer") {
     const seconds = Number(args && args.seconds);
     if (!Number.isFinite(seconds) || seconds < 5 || seconds > 3 * 60 * 60) return null;
@@ -1856,6 +1900,17 @@ function validateClientTool(tool) {
     return { name: "set_timer", args: { seconds: Math.round(seconds), label } };
   }
   return null;
+}
+
+// Names only: a number here would put a phone number into the transcript, and the
+// number itself is resolved by the server once the user confirms.
+function validateCallContact(value) {
+  if (typeof value !== "string") return null;
+  const contact = value.trim().replace(/\s+/g, " ");
+  if (contact.length < 2 || contact.length > 120) return null;
+  if (/[0-9@]/.test(contact)) return null;
+  if (!/^\p{L}[\p{L} '.\-]*$/u.test(contact)) return null;
+  return { contact };
 }
 
 function validateDraftEmail(value) {
@@ -1875,6 +1930,57 @@ function validateDraftEmail(value) {
     return null;
   }
   return { recipient, subject, body };
+}
+
+// The number never reaches the model: it is fetched only for a card the user is
+// already looking at, and only from the server's own contact list.
+async function resolveContactNumber(item) {
+  if (!item || item.lookingUp) return item;
+  item.lookingUp = true;
+  delete item.error;
+  try {
+    const res = await authenticatedFetch("/api/call-contact", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contact: item.args.contact }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && typeof data.tel === "string") {
+      item.number = data.number;
+      item.tel = data.tel;
+    } else if (data.error === "unknown_contact") {
+      item.error = `No number is saved for ${item.args.contact}. Add it to PHONE_CONTACTS_JSON on the server.`;
+    } else if (data.error === "calls_not_configured") {
+      item.error = "Calling is not configured on the server yet.";
+    } else {
+      item.error = "The number could not be looked up.";
+    }
+  } catch {
+    item.error = "The number could not be looked up.";
+  }
+  item.lookingUp = false;
+  if (pendingItem === item) renderDraftCard();
+  return item;
+}
+
+function dialPendingContact(options = {}) {
+  if (!pendingItem || pendingItem.name !== "call_contact") return;
+  const tel = pendingItem.tel;
+  if (!tel) {
+    announceStatus(pendingItem.error || "The number isn't ready yet.", true);
+    return;
+  }
+  const contact = pendingItem.args.contact;
+  pendingItem = null;
+  editingDraft = false;
+  removeDraftCard();
+  addLine("alice", `Opening the dialer for ${contact}.`);
+  if (options.announce !== false) sayToUser(`The dialer is opening for ${contact}. I am not on the call.`);
+  try {
+    window.location.href = tel;
+  } catch {
+    announceStatus("Your browser would not open the dialer. The number is above.", true);
+  }
 }
 
 async function sendPendingDraft(options = {}) {
@@ -2036,6 +2142,9 @@ function handleMessage(text, inputTiming = {}) {
       addLine("alice", request);
       void speakAndContinue(request);
     }
+  } else if (pendingItem.name === "call_contact" && CONFIRMATION_PATTERN.test(text)) {
+    addLine("user", text);
+    dialPendingContact();
   } else if (pendingItem.name === "draft_email" && CONFIRMATION_PATTERN.test(text)) {
     addLine("user", text);
     sendPendingDraft();
@@ -2670,6 +2779,20 @@ async function handleLiveToolCall(call) {
     }
   }
 
+  if (name === "call_contact") {
+    const contact = validateCallContact(args.contact);
+    if (!contact) return { result: "invalid_contact" };
+    const item = { name: "call_contact", args: contact, liveBatch: batch };
+    // Resolve before showing the card, so a missing number is answered out loud
+    // instead of appearing as a card the user cannot confirm.
+    await resolveContactNumber(item);
+    if (!item.tel) return { result: item.error || "No number is saved for that contact." };
+    pendingItem = item;
+    editingDraft = false;
+    renderDraftCard();
+    return { result: `Shown to the user: call ${contact.contact}. Wait for their answer; do not say the call started.` };
+  }
+
   if (name === "draft_email") {
     const draft = validateDraftEmail(args);
     if (!draft) return { result: "invalid_draft" };
@@ -2718,6 +2841,12 @@ async function resolvePendingByVoice(decision, batch) {
   if (decision === "cancel") {
     cancelPendingItem(false, { announce: false });
     return { result: "cancelled" };
+  }
+  if (pendingItem.name === "call_contact") {
+    if (!pendingItem.tel) return { result: "The number is still being looked up." };
+    const contact = pendingItem.args.contact;
+    dialPendingContact({ announce: false });
+    return { result: `The dialer is opening on the user's phone for ${contact}. You are not on the call and cannot speak to them.` };
   }
   if (pendingItem.name === "draft_email") {
     if (editingDraft) return { result: "The user is still editing the draft; wait for them to save it." };

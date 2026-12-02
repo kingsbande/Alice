@@ -192,8 +192,25 @@ function webSearchDeclaration() {
   };
 }
 
+// Calling is a hand-off: the server resolves the number only after the user agrees,
+// so the model never sees one.
+function callContactDeclaration() {
+  return {
+    name: "call_contact",
+    description:
+      "Hand a phone call to the user's phone by contact name. The user confirms first, and you never speak on the call. Never pass a phone number.",
+    parameters: {
+      type: "object",
+      properties: {
+        contact: { type: "string", description: "The contact's name, never a phone number." },
+      },
+      required: ["contact"],
+    },
+  };
+}
+
 function buildTools({ pcEnabled, search }) {
-  const declarations = [webSearchDeclaration()];
+  const declarations = [webSearchDeclaration(), callContactDeclaration()];
   const draft = TOOLS_BY_NAME.get("draft_email");
   declarations.push({ name: draft.name, description: draft.description, parameters: toLiveSchema(draft.parameters) });
 
