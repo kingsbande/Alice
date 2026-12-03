@@ -17,7 +17,7 @@ const { PC_ACTIONS, TOOLS_BY_NAME } = require("./_tools.js");
 // v1beta is required: ephemeral tokens do not exist in v1.
 const AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";
 const DEFAULT_MODEL = "gemini-3.8-live";
-const DEFAULT_VOICE = "Kore";
+const DEFAULT_VOICE = "Algieba";
 const TOKEN_LIFETIME_MS = 30 * 60 * 1000;
 const NEW_SESSION_WINDOW_MS = 60 * 1000;
 const UPSTREAM_TIMEOUT_MS = 8000;
@@ -94,7 +94,10 @@ function buildInstruction(userName) {
     `Today's date is ${today}.\n` +
     (userName ? `\nThe user prefers to be addressed as "${userName}". Use it occasionally, not in every reply.` : "") +
     "\nYou are speaking out loud: use short, natural sentences and never read out markdown, lists, symbols or emoji. " +
-    "Reply in the language the user speaks. " +
+    "Always speak in English, using a natural US English accent and vocabulary. " +
+    "The microphone is English-language input. If a transcript looks like mistranslated or incorrectly transcribed English, interpret it as English and answer in English. " +
+    "Do not switch languages because of a previous turn or because the topic contains foreign words. " +
+    "Use English even when the user's words come from another language, unless they explicitly ask you to speak a specific language. " +
     "For anything that changes — news, prices, scores, who currently holds a role, today's events — call web_search before answering, " +
     "and never say you lack real-time information without trying it. " +
     "You can never send email or control the PC yourself; call the tools and the user will confirm. " +
@@ -252,7 +255,10 @@ function buildSetup({ model, voice, userName, pcEnabled, search }) {
     // responseModalities and speechConfig belong to generationConfig here.
     generationConfig: {
       responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+      speechConfig: {
+        languageCode: "en-US",
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+      },
     },
     systemInstruction: { parts: [{ text: buildInstruction(userName) }] },
     tools: buildTools({ pcEnabled, search }),
@@ -267,7 +273,7 @@ function buildSetup({ model, voice, userName, pcEnabled, search }) {
   };
 }
 
-module.exports = async (req, res) => {
+async function liveTokenHandler(req, res) {
   const access = checkAccess(req);
   if (!access.ok) return res.status(401).json({ error: access.error });
 
@@ -344,4 +350,9 @@ module.exports = async (req, res) => {
   } finally {
     clearTimeout(timeout);
   }
-};
+}
+
+module.exports = liveTokenHandler;
+module.exports.buildInstruction = buildInstruction;
+module.exports.buildSetup = buildSetup;
+module.exports.getVoice = getVoice;
