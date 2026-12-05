@@ -197,6 +197,30 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-
 .icon-button:hover { color: var(--cyan); border-color: var(--cyan-line); background: rgba(16, 36, 54, 0.7); }
 .icon-button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 
+/* Only shown once the browser offers an install, so it can never promise one the
+   browser would refuse. Narrow screens keep the icon and drop the word. */
+.install-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  color: var(--cyan);
+  background: rgba(16, 36, 54, 0.7);
+  border: 1px solid var(--cyan-line);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.install-button[hidden] { display: none; }
+.install-button:hover { color: #041018; border-color: var(--cyan); background: linear-gradient(180deg, #8bf0ff, var(--cyan)); }
+.install-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 600px) { .install-button .install-suffix { display: none; } }
+
 .hud-menu { position: relative; }
 .popover {
   position: absolute;

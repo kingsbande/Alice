@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#04070d">
 <title>SPECTRA</title>
+<meta name="application-name" content="SPECTRA">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SPECTRA">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
@@ -77,6 +84,10 @@
           </div>
         </div>
       </details>
+      <button class="install-button" id="install-app" type="button" aria-label="Install SPECTRA" title="Install SPECTRA" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Install<span class="install-suffix"> SPECTRA</span></span>
+      </button>
       <button class="icon-button" id="new-chat" type="button" aria-label="New conversation" title="New conversation">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
@@ -184,5 +195,15 @@
 <script src="./live-protocol.js" defer></script>
 <script src="./live.js" defer></script>
 <script src="./app.js" defer></script>
+<script>
+  // Registered after the first paint so the worker never delays the app, and the
+  // failure is ignored: an insecure origin or a blocked registration still runs
+  // the app, it just cannot be installed from there.
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    });
+  }
+</script>
 </body>
 </html>

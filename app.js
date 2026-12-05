@@ -2637,6 +2637,37 @@ document.querySelectorAll("[data-prompt]").forEach((button) => {
   });
 });
 
+// The browser only fires `beforeinstallprompt` when SPECTRA can really be
+// installed, so the button stays hidden everywhere else instead of promising an
+// install the browser will refuse. A prompt event may be used once and only from a
+// user gesture, so it is kept until the click and the button is hidden then.
+const installButton = $("#install-app");
+let installPrompt = null;
+
+function setInstallVisible(visible) {
+  installButton.hidden = !visible;
+}
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  setInstallVisible(true);
+});
+
+installButton.addEventListener("click", async () => {
+  const prompt = installPrompt;
+  if (!prompt) return;
+  installPrompt = null;
+  setInstallVisible(false);
+  prompt.prompt();
+  await prompt.userChoice.catch(() => null);
+});
+
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  setInstallVisible(false);
+});
+
 $("#new-chat").addEventListener("click", () => {
   if (activeRequest) {
     activeRequest.abort();
