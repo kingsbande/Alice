@@ -102,6 +102,11 @@
       if (typeof this.options.onStatus === "function") this.options.onStatus(message, isError === true);
     }
 
+    reportAudioLevel(samples, source, scale) {
+      if (typeof this.options.onAudioLevel !== "function" || !samples.length) return;
+      this.options.onAudioLevel(protocol.audioLevel(samples, scale), source);
+    }
+
     // Microphone first: a denied permission or a missing device stops here, before
     // a single-use token has been minted and wasted.
     async openMicrophone() {
@@ -147,6 +152,8 @@
         body: JSON.stringify({
           userName: typeof this.options.getUserName === "function" ? this.options.getUserName() : "",
           pcEnabled: typeof this.options.getPcEnabled === "function" ? this.options.getPcEnabled() === true : false,
+          facts: typeof this.options.getMemoryFacts === "function" ? this.options.getMemoryFacts() : [],
+          transcript: typeof this.options.getMemoryTranscript === "function" ? this.options.getMemoryTranscript() : [],
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -263,7 +270,7 @@
 
     appendOutput(part) {
       // Audio is being dropped after an interrupt, so its transcript must not
-      // claim JARVIS said words the user never heard.
+      // claim SPECTRA said words the user never heard.
       if (this.muted) return;
       this.outputBuffer += part;
       if (typeof this.options.onAssistantTranscript === "function") this.options.onAssistantTranscript(this.outputBuffer, false);
@@ -285,6 +292,7 @@
       if (!this.ready || this.closedByUser || !this.socket) return;
       if (!block || !block.byteLength) return;
       const samples = new Float32Array(block);
+      this.reportAudioLevel(samples, "input", 1);
       const pcm = protocol.floatToPcm16(samples);
       if (!pcm.length) return;
       this.sentAudioBytes += pcm.byteLength;
@@ -301,7 +309,7 @@
       }
     }
 
-    // A turn written into the conversation, so JARVIS says it out loud in its own
+    // A turn written into the conversation, so SPECTRA says it out loud in its own
     // voice instead of the browser's speech engine.
     sendTurn(text) {
       const clean = String(text || "").trim();
@@ -323,6 +331,7 @@
       const pcm = new Int16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 1);
       if (!pcm.length) return;
 
+      this.reportAudioLevel(pcm, "output", 32768);
       const samples = protocol.pcm16ToFloat(pcm);
       const buffer = this.outputContext.createBuffer(1, samples.length, protocol.OUTPUT_RATE);
       buffer.copyToChannel(samples, 0);
@@ -374,7 +383,7 @@
       this.drainTimer = null;
     }
 
-    // Tap while JARVIS is speaking: stop the audio now and drop the rest of the
+    // Tap while SPECTRA is speaking: stop the audio now and drop the rest of the
     // turn, so the user is not talked over. The server hears the interruption
     // through the microphone and stops generating on its own.
     interrupt() {

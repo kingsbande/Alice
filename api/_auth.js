@@ -3,7 +3,7 @@ const { timingSafeEqual } = require("crypto");
 function checkAccess(req) {
   const expectedCode = process.env.ALICE_ACCESS_CODE;
   if (!expectedCode) {
-    return { ok: false, error: "JARVIS access is not configured on the server." };
+    return { ok: false, error: "SPECTRA access is not configured on the server." };
   }
 
   const providedCode = req.headers?.["x-alice-key"];

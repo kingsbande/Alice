@@ -1,4 +1,4 @@
-// JARVIS proxy: tries each configured free provider in order, falls back on error or rate limit.
+// SPECTRA proxy: tries each configured free provider in order, falls back on error or rate limit.
 // Keys live in environment variables, never in the browser.
 const { checkAccess } = require("./_auth.js");
 const { buildFactsBlock, getFacts, isValidDeviceId } = require("./_memory.js");
@@ -8,7 +8,8 @@ const {
   searchWeb,
   buildWebResultsMessage,
 } = require("./_search.js");
-const { JARVIS_PERSONA, sanitizeUserName } = require("./_persona.js");
+const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("./_persona.js");
+const { buildBibleMessage, detectBibleRequest, lookUpBible } = require("./_bible.js");
 const {
   TOOLS_BY_NAME,
   sanitizePcCapabilities,
@@ -71,7 +72,7 @@ const SEARCH_PATTERN = new RegExp(
   "i",
 );
 
-// The phrases JARVIS reaches for when its own training data is too old to answer.
+// The phrases SPECTRA reaches for when its own training data is too old to answer.
 // When one turns up and no search has run, the answer is thrown away and rebuilt
 // from a fresh search rather than passed on to the user.
 const HEDGE_PATTERN = new RegExp(
@@ -107,7 +108,7 @@ const EMAIL_ADDRESS_PATTERN = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
 const weatherCache = new Map();
 const WEATHER_PATTERN = /\b(?:weather|forecast|temperature|rain|snow)\b/i;
 const LOCATION_QUESTION_PATTERN = /\b(?:which|what)\s+(?:city|town)\b/i;
-function buildSystemPrompt(userName, toolsText, factsBlock) {
+function buildSystemPrompt(userName, toolsText, factsBlock, capabilitiesText = "") {
   const today = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Africa/Blantyre",
     weekday: "long",
@@ -117,13 +118,14 @@ function buildSystemPrompt(userName, toolsText, factsBlock) {
   }).format(new Date());
 
   return (
-    JARVIS_PERSONA +
+    SPECTRA_PERSONA +
     `Today's date is ${today}. Treat your own knowledge as possibly out of date for anything after your training.\n` +
     "Never offer to search the web or say you can't search. When web results are provided, answer from them and treat them as more reliable than your own memory. " +
     "If no web results are provided and the question is about something current (a role holder, news, prices, scores), say briefly that your information may be out of date, and put that caveat at the very start of the reply.\n" +
     "For weather requests, use only provided live weather data. If a location is missing, ask which city or town and country. If live weather data is unavailable, say you couldn't retrieve the current forecast instead of guessing.\n" +
     "Only ever use a tool that is provided in this request. If no tool fits, answer in plain speech instead.\n" +
     (toolsText || "") +
+    (capabilitiesText ? `\n${capabilitiesText}` : "") +
     (userName ? `\nThe user prefers to be addressed as "${userName}". Use it occasionally, not in every reply.` : "") +
     (factsBlock ? `\n${factsBlock}` : "")
   );
@@ -601,7 +603,18 @@ module.exports = async (req, res) => {
   const tools = toolSchemas(selected, pcCapabilities);
   const toolContext = { capabilities: pcCapabilities };
   const factsBlock = await readFactsBlock(req);
-  const messages = [{ role: "system", content: buildSystemPrompt(userName, toolPrompts(selected), factsBlock) }, ...history];
+  // "What can you do?" is answered from what this deployment actually has, so
+  // the spoken offer and the code agree.
+  const capabilitiesText = capabilitiesBrief({
+    search: Boolean(process.env.EXA_API_KEY || process.env.TAVILY_API_KEY),
+    email: Boolean(process.env.SMTP_USER && process.env.SMTP_APP_PASSWORD),
+    calling: Boolean(process.env.PHONE_CONTACTS_JSON),
+    pc: hasPcCapabilities && pcCapabilities.controls.length > 0,
+  });
+  const messages = [
+    { role: "system", content: buildSystemPrompt(userName, toolPrompts(selected), factsBlock, capabilitiesText) },
+    ...history,
+  ];
   const active = PROVIDERS.filter((p) => p.key);
 
   if (!active.length) {
@@ -610,6 +623,9 @@ module.exports = async (req, res) => {
 
   let searched = false;
   const canSearch = Boolean(process.env.EXA_API_KEY || process.env.TAVILY_API_KEY);
+  // A scripture request is answered from the providers' own text, not from the
+  // model's memory of it, so the verse cannot be misquoted or invented.
+  const bibleRequest = detectBibleRequest(latestUserMessage);
   const searchQuery = buildSearchQuery(history);
   let searchAttempted = false;
   const weatherRequest = getWeatherRequest(history);
@@ -629,6 +645,12 @@ module.exports = async (req, res) => {
         content: "The user asked for a weather forecast but did not provide a location. Ask which city or town and country before answering.",
       });
     }
+  } else if (bibleRequest) {
+    const bibleData = await lookUpBible(bibleRequest).catch(() => null);
+    messages.splice(1, 0, {
+      role: "system",
+      content: buildBibleMessage(bibleRequest, bibleData),
+    });
   } else if (canSearch && needsSearch(latestUserMessage)) {
     searchAttempted = true;
     const searchData = await searchWeb(searchQuery);
@@ -664,7 +686,7 @@ module.exports = async (req, res) => {
         return;
       }
       if (attempt.committed && !attempt.ok) {
-        send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
+        send({ type: "error", error: "SPECTRA's reply was cut off. Try again." });
         res.end();
         return;
       }
@@ -700,12 +722,12 @@ module.exports = async (req, res) => {
               return;
             }
             if (attempt.committed) {
-              send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
+              send({ type: "error", error: "SPECTRA's reply was cut off. Try again." });
               res.end();
               return;
             }
           }
-          send({ type: "error", error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
+          send({ type: "error", error: "SPECTRA can’t reach any AI service right now. Try again in a minute." });
           res.end();
           return;
         }
@@ -732,14 +754,14 @@ module.exports = async (req, res) => {
           return;
         }
         if (attempt.committed) {
-          send({ type: "error", error: "JARVIS's reply was cut off. Try again." });
+          send({ type: "error", error: "SPECTRA's reply was cut off. Try again." });
           res.end();
           return;
         }
       }
     }
 
-    send({ type: "error", error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
+    send({ type: "error", error: "SPECTRA can’t reach any AI service right now. Try again in a minute." });
     res.end();
     return;
   }
@@ -782,5 +804,5 @@ module.exports = async (req, res) => {
     }
   }
 
-  return res.status(503).json({ error: "JARVIS can’t reach any AI service right now. Try again in a minute." });
+  return res.status(503).json({ error: "SPECTRA can’t reach any AI service right now. Try again in a minute." });
 };

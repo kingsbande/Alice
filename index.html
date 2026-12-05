@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#04070d">
-<title>JARVIS</title>
+<title>SPECTRA</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
@@ -13,9 +13,9 @@
 <body>
 <div class="app-shell">
   <header class="topbar">
-    <a class="brand" href="#" aria-label="JARVIS home">
+    <a class="brand" href="#" aria-label="SPECTRA home">
       <span class="brand-mark" aria-hidden="true"></span>
-      <span class="brand-name">JARVIS<small>PERSONAL INTELLIGENCE</small></span>
+      <span class="brand-name">SPECTRA<small>PERSONAL INTELLIGENCE</small></span>
     </a>
 
     <div class="view-switch" role="group" aria-label="Interface mode">
@@ -36,7 +36,7 @@
         </summary>
         <div class="popover">
           <label for="voice">Built-in voice</label>
-          <select id="voice"><option value="">JARVIS’s default</option></select>
+          <select id="voice"><option value="">SPECTRA’s default</option></select>
           <p>Used when the built-in engine is selected or Fish Audio is unavailable.</p>
         </div>
       </details>
@@ -45,7 +45,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
         </summary>
         <div class="popover">
-          <label for="user-name">What should JARVIS call you?</label>
+          <label for="user-name">What should SPECTRA call you?</label>
           <input id="user-name" type="text" maxlength="30" autocomplete="nickname">
           <button id="clear-user-name" type="button">Clear name</button>
           <label for="voice-engine">Voice engine</label>
@@ -68,10 +68,10 @@
               <span class="memory-status" id="memory-status">Connecting…</span>
             </div>
             <form class="memory-add" id="memory-form">
-              <input id="memory-input" type="text" maxlength="240" placeholder="Something to remember" autocomplete="off" aria-label="Something for JARVIS to remember">
+              <input id="memory-input" type="text" maxlength="240" placeholder="Something to remember" autocomplete="off" aria-label="Something for SPECTRA to remember">
               <button type="submit">Add</button>
             </form>
-            <ul class="memory-list" id="memory-list" aria-label="Things JARVIS remembers"></ul>
+            <ul class="memory-list" id="memory-list" aria-label="Things SPECTRA remembers"></ul>
             <button class="memory-clear" id="memory-clear" type="button" disabled>Forget everything</button>
             <p class="memory-note">Tied to this browser. Starting a new conversation clears the chat, not these notes.</p>
           </div>
@@ -85,10 +85,10 @@
 
   <main class="stage">
     <section class="view view-voice" id="view-voice" aria-label="Voice mode">
-      <div class="orb-field">
+      <div class="orb-field" id="orb-field" data-face="classic">
         <canvas id="orb-canvas" aria-hidden="true"></canvas>
         <div class="orb-hud" aria-hidden="true"><span></span><span></span><span></span></div>
-        <button class="orb" id="orb" data-state="idle" type="button" aria-label="Start voice input" title="Talk to JARVIS">
+        <button class="orb" id="orb" data-state="idle" type="button" aria-label="Start voice input" title="Talk to SPECTRA">
           <svg class="orb-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         </button>
         <p class="state-label" id="state-label">READY</p>
@@ -97,6 +97,10 @@
       <p class="caption" id="caption" aria-live="polite"></p>
 
       <div class="mode-row">
+        <div class="mode-group" role="group" aria-label="Orb face">
+          <button class="mode-button" type="button" data-orb-face="classic" aria-pressed="true">Classic</button>
+          <button class="mode-button" type="button" data-orb-face="fluid" aria-pressed="false">Fluid</button>
+        </div>
         <div class="mode-group" role="group" aria-label="Listening mode">
           <button class="mode-button" type="button" data-mode="tap" aria-pressed="true">Tap</button>
           <button class="mode-button" type="button" data-mode="conversation" aria-pressed="false">Conversation</button>
@@ -119,7 +123,7 @@
           <p class="eyebrow">Ready when you are</p>
           <h1>What shall we work on?</h1>
           <p class="welcome-copy">Ask a question, draft something, or switch to Voice and simply talk it through.</p>
-          <div class="suggestions" aria-label="Try asking JARVIS">
+          <div class="suggestions" aria-label="Try asking SPECTRA">
             <button class="suggestion" type="button" data-prompt="Explain photosynthesis in a simple way for a Form 1 student.">
               <span class="suggestion-title">Make a tricky idea simple</span>
               <span class="suggestion-detail">Get a clear, friendly explanation</span>
@@ -132,15 +136,19 @@
               <span class="suggestion-title">Find the right words</span>
               <span class="suggestion-detail">Draft something clear and natural</span>
             </button>
+            <button class="suggestion" type="button" data-prompt="What can you do?">
+              <span class="suggestion-title">See what SPECTRA can do</span>
+              <span class="suggestion-detail">Hear the short version, then try one</span>
+            </button>
           </div>
         </section>
         <div id="log" role="log" aria-live="polite" aria-relevant="additions"></div>
       </div>
       <footer class="chat-footer">
         <div class="composer">
-          <textarea id="box" rows="1" placeholder="Message JARVIS…" autocomplete="off" aria-label="Message JARVIS"></textarea>
+          <textarea id="box" rows="1" placeholder="Message SPECTRA…" autocomplete="off" aria-label="Message SPECTRA"></textarea>
           <div class="composer-tools">
-            <button class="ghost-mic" id="text-mic" type="button" aria-label="Start voice input" title="Talk to JARVIS">
+            <button class="ghost-mic" id="text-mic" type="button" aria-label="Start voice input" title="Talk to SPECTRA">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
             </button>
             <span class="keyboard-hint">Enter to send · Shift + Enter for a new line</span>
@@ -164,7 +172,7 @@
 
 <section class="access-gate" id="access-gate" role="dialog" aria-modal="true" aria-labelledby="access-title" hidden>
   <form class="access-card" id="access-form">
-    <h1 id="access-title">Welcome to JARVIS</h1>
+    <h1 id="access-title">Welcome to SPECTRA</h1>
     <p>Enter your access code to continue.</p>
     <label for="access-code">Access code</label>
     <input id="access-code" type="password" autocomplete="current-password" required>

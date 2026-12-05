@@ -58,6 +58,16 @@
     return out;
   }
 
+  function audioLevel(samples, scale) {
+    if (!samples || !samples.length || !Number.isFinite(scale) || scale <= 0) return 0;
+    let sumSquares = 0;
+    for (let index = 0; index < samples.length; index++) {
+      const sample = samples[index] / scale;
+      sumSquares += sample * sample;
+    }
+    return Math.min(1, Math.sqrt(sumSquares / samples.length) * 6);
+  }
+
   // `model` is required by the setup schema even when the token's field mask
   // already pins it; a resumption handle rides along on reconnect.
   function buildSetup(options) {
@@ -205,6 +215,7 @@
     base64ToBytes,
     floatToPcm16,
     pcm16ToFloat,
+    audioLevel,
     buildSetup,
     buildAudioMessage,
     buildTurn,

@@ -1,7 +1,7 @@
-// The one place that declares what JARVIS can do.
+// The one place that declares what SPECTRA can do.
 //
 // Every tool is described here: when it is offered to the model, the JSON schema
-// the model sees, how a proposal is validated, and what JARVIS says about it. Adding
+// the model sees, how a proposal is validated, and what SPECTRA says about it. Adding
 // a tool means adding an entry below plus (for client tools) one card/runner in
 // app.js — not three separate edits across the chat handler.
 //
@@ -13,7 +13,7 @@
 //
 // Nothing here trusts the model: every proposal goes through that tool's validate().
 
-const OFFLINE_MESSAGE = "JARVIS's reply needs a server connection just now.";
+const OFFLINE_MESSAGE = "SPECTRA's reply needs a server connection just now.";
 
 function sanitizeKeyList(list) {
   const validKey = /^[a-z0-9 _-]{1,30}$/i;
@@ -525,7 +525,7 @@ const TOOLS = [
     confirm: true,
     prompt: "To start a phone call, call call_contact with the contact's name, never a phone number. You cannot dial, speak on the call, or hang up; the phone is handed to the user after they confirm.",
     when: ({ message }) => /\b(?:call|phone|ring|dial)\b/i.test(message),
-    description: "Hand a phone call to the user's own phone. The user must confirm first, and JARVIS never speaks on the call.",
+    description: "Hand a phone call to the user's own phone. The user must confirm first, and SPECTRA never speaks on the call.",
     parameters: {
       type: "object",
       properties: {

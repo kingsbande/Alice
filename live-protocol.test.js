@@ -37,6 +37,13 @@ test("the audio message carries 16 kHz PCM in the MIME type", () => {
   assert.equal(custom.realtimeInput.audio.mimeType, "audio/pcm;rate=48000");
 });
 
+test("audio level detects silence and normalizes float and PCM speech samples", () => {
+  assert.equal(protocol.audioLevel(new Float32Array([0, 0, 0]), 1), 0);
+  assert.ok(Math.abs(protocol.audioLevel(new Float32Array([0.1, -0.1]), 1) - 0.6) < 0.001);
+  assert.ok(Math.abs(protocol.audioLevel(new Int16Array([3277, -3277]), 32768) - 0.6) < 0.001);
+  assert.equal(protocol.audioLevel([], 1), 0);
+});
+
 test("setup always names the model and only adds resumption when resuming", () => {
   assert.deepEqual(protocol.buildSetup({ model: "gemini-3.8-live" }), {
     setup: { model: "models/gemini-3.8-live" },

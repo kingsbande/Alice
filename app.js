@@ -8,6 +8,8 @@ const viewVoice = $("#view-voice"), viewText = $("#view-text");
 const appShell = $(".app-shell"), accessGate = $("#access-gate"), accessForm = $("#access-form");
 const accessInput = $("#access-code"), accessError = $("#access-error");
 const userNameInput = $("#user-name"), modeButtons = document.querySelectorAll("[data-mode]");
+const orbFaceButtons = document.querySelectorAll("[data-orb-face]");
+const orbField = $("#orb-field");
 const modeIndicator = $("#mode-indicator"), standbyNotice = $("#standby-notice");
 const voiceEngineSelect = $("#voice-engine"), ttsAudio = new Audio();
 const voiceEngineStatus = $("#voice-engine-status");
@@ -18,7 +20,7 @@ const liveToggle = $("#live-voice-enabled"), liveStatusEl = $("#live-voice-statu
 const LIVE_SUPPORTED = Boolean(window.AliceLive && window.AliceLive.supported());
 let liveSession = null;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "JARVIS is thinking…", speaking: "JARVIS is speaking. Tap the mic to talk." };
+const LABELS = { idle: "Ready when you are", listening: "Listening… tap the mic to finish", thinking: "SPECTRA is thinking…", speaking: "SPECTRA is speaking. Tap the mic to talk." };
 const STATE_LABELS = { idle: "READY", listening: "LISTENING", thinking: "PROCESSING", speaking: "SPEAKING" };
 
 const accessStore = {
@@ -48,11 +50,14 @@ if (!DEVICE_ID_PATTERN.test(deviceId)) {
 
 let state = "idle", rec = null, history = [], speakToken = 0, voices = [], activeRequest = null;
 let streamInFlight = false, currentView = "voice";
+let orbFace = "classic";
+let redrawOrb = null;
 let accessCode = accessStore.get(), accessCodePromise = null, resolveAccessCode = null;
 let pendingItem = null, editingDraft = false, draftCard = null;
 let pcCapabilities = null, pcCapabilitiesRequest = 0, pcCapabilitiesUnavailable = false;
 let mode = "tap", activeSpeechCancel = null;
 let activeAudioUrl = null, audioUnlocked = false;
+let orbInputLevel = 0, orbOutputLevel = 0;
 let consecutiveFishFailures = 0, fishCooldownUntil = 0;
 let voiceNotice = "";
 let conversationNoSpeechRetries = 0, conversationRetryTimer = null;
@@ -83,7 +88,7 @@ const CLIENT_TOOLS = {
   set_timer: { label: "Timer", run: () => {} },
 };
 const CONVERSATION_END_PATTERN = /^(?:goodbye|that's all|stop listening|thank you,? that's all)\b/i;
-const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?jarvis\b/i;
+const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?spectra\b/i;
 
 function updateControls() {
   sendButton.disabled = state === "thinking" || streamInFlight || !box.value.trim();
@@ -114,7 +119,7 @@ function updateModeUI() {
       ? "Hands-free on"
       : standbyListeningForCommand
         ? "Standby: listening for your command"
-        : "Standby: say “JARVIS”";
+        : "Standby: say “SPECTRA”";
   }
 }
 
@@ -156,7 +161,7 @@ function setState(s, msg, isError) {
   stateLabel.textContent = STATE_LABELS[s] || "READY";
   if (s === "listening") captionEl.textContent = "";
   orb.disabled = s === "thinking";
-  orb.setAttribute("aria-label", s === "listening" ? "Stop voice input" : s === "speaking" ? "Interrupt JARVIS and use voice input" : s === "thinking" ? "JARVIS is thinking" : "Start voice input");
+  orb.setAttribute("aria-label", s === "listening" ? "Stop voice input" : s === "speaking" ? "Interrupt SPECTRA and use voice input" : s === "thinking" ? "SPECTRA is thinking" : "Start voice input");
   statusEl.textContent = msg || LABELS[s];
   statusEl.className = isError ? "error" : "";
   updateControls();
@@ -167,7 +172,7 @@ function mirrorLine(role, text) {
   const mirror = document.createElement("p");
   mirror.className = role;
   const tag = document.createElement("strong");
-  tag.textContent = role === "user" ? "YOU" : "JARVIS";
+  tag.textContent = role === "user" ? "YOU" : "SPECTRA";
   mirror.append(tag, document.createTextNode(text));
   voiceLog.append(mirror);
   while (voiceLog.children.length > 16) voiceLog.firstElementChild.remove();
@@ -265,7 +270,7 @@ function addDraftField(container, label, value, className) {
 }
 
 // The draft card is fixed to the bottom of the window, so in text mode it has to
-// sit above the composer rather than on top of it — otherwise the input JARVIS asks
+// sit above the composer rather than on top of it — otherwise the input SPECTRA asks
 // the user to type their changes into is covered.
 function positionPending() {
   if (!pendingItem || currentView !== "text") {
@@ -430,7 +435,7 @@ function renderDraftCard() {
     if (pendingItem.number) addDraftField(details, "Number", pendingItem.number, "draft-body");
     const note = document.createElement("p");
     note.textContent = pendingItem.error || (pendingItem.number
-      ? "Confirming opens your phone with this number ready to dial. JARVIS is not on the call."
+      ? "Confirming opens your phone with this number ready to dial. SPECTRA is not on the call."
       : "Looking up the number…");
     details.append(note);
     card.append(details);
@@ -505,7 +510,7 @@ function cancelPendingItem(announce, options = {}) {
 }
 
 /* ---------- timers ---------- */
-// One timer at a time. It lives in the page, so it only runs while JARVIS is open;
+// One timer at a time. It lives in the page, so it only runs while SPECTRA is open;
 // closing the tab or reloading cancels it, which the spoken confirmation says.
 let timerInterval = null, timerAudio = null;
 
@@ -592,7 +597,7 @@ function finishTimer() {
 }
 
 /* ---------- speaking ---------- */
-// JARVIS's default voice: the first match in this list that exists on the device.
+// SPECTRA's default voice: the first match in this list that exists on the device.
 const PREFERRED = [/google uk english female/i, /aria|jenny|zira/i, /samantha|karen|moira|tessa|serena/i, /female/i];
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -601,7 +606,7 @@ const store = {
 
 /* ---------- permanent memory ---------- */
 // Two things survive a reload: the recent conversation, and a short list of
-// things the user asked JARVIS to remember. Upstash holds them server-side; when
+// things the user asked SPECTRA to remember. Upstash holds them server-side; when
 // it is not configured or not reachable the same two things live in this
 // browser instead, so memory never becomes a reason a chat fails.
 const TRANSCRIPT_LIMIT = 60;
@@ -609,7 +614,7 @@ const FACT_LIMIT = 40;
 const memoryList = $("#memory-list"), memoryStatus = $("#memory-status");
 const memoryClear = $("#memory-clear"), memoryForm = $("#memory-form"), memoryInput = $("#memory-input");
 const memory = { available: null, facts: [] };
-let memorySaveTimer = null, memoryLoaded = false;
+let memorySaveTimer = null, memoryLoaded = false, memoryLoadPromise = null;
 
 function readLocalJson(key) {
   try {
@@ -690,27 +695,39 @@ function hydrateTranscript(entries) {
   log.lastElementChild?.scrollIntoView({ block: "end" });
 }
 
-async function loadMemory() {
-  if (memoryLoaded) return;
-  memoryLoaded = true;
-  try {
-    const res = await authenticatedFetch("/api/memory", { method: "GET" });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.available === true) {
-      memory.available = true;
-      memory.facts = Array.isArray(data.facts) ? data.facts : [];
-      hydrateTranscript(data.transcript);
-    } else {
-      memory.available = res.ok && data.available === false ? false : null;
+function loadMemory() {
+  if (memoryLoaded) return Promise.resolve();
+  if (memoryLoadPromise) return memoryLoadPromise;
+  memoryLoadPromise = (async () => {
+    try {
+      const res = await authenticatedFetch("/api/memory", { method: "GET" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.available === true) {
+        memory.available = true;
+        memory.facts = Array.isArray(data.facts) ? data.facts : [];
+        hydrateTranscript(data.transcript);
+      } else {
+        memory.available = res.ok && data.available === false ? false : null;
+        memory.facts = readLocalJson("aliceFactsLocal");
+        hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
+      }
+    } catch {
+      memory.available = null;
       memory.facts = readLocalJson("aliceFactsLocal");
       hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
     }
-  } catch {
-    memory.available = null;
-    memory.facts = readLocalJson("aliceFactsLocal");
-    hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
-  }
-  renderMemoryPanel();
+    memoryLoaded = true;
+    renderMemoryPanel();
+  })();
+  return memoryLoadPromise;
+}
+
+function sanitizeMemoryText(value) {
+  if (typeof value !== "string") return "";
+  const text = value.normalize("NFC").replace(/\s+/g, " ").trim().replace(/^that\s+/i, "");
+  if (text.length < 3 || /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(text) ||
+      /\b(?:https?:\/\/|www\.)\S+/i.test(text)) return "";
+  return [...text].slice(0, 240).join("").trim();
 }
 
 function recallSummary() {
@@ -723,8 +740,10 @@ function recallSummary() {
 }
 
 async function rememberFact(text) {
+  const clean = sanitizeMemoryText(text);
+  if (!clean) throw new Error("Please give me a short fact without an email address or link.");
   if (memory.available === false) {
-    memory.facts = [...memory.facts, { id: newId(), text, createdAt: Date.now() }].slice(-FACT_LIMIT);
+    memory.facts = [...memory.facts, { id: newId(), text: clean, createdAt: Date.now() }].slice(-FACT_LIMIT);
     writeLocalJson("aliceFactsLocal", memory.facts);
     renderMemoryPanel();
     return;
@@ -732,12 +751,12 @@ async function rememberFact(text) {
   const res = await authenticatedFetch("/api/memory", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text: clean }),
   });
   const data = await res.json().catch(() => ({}));
   if (data.available === false) {
     memory.available = false;
-    return rememberFact(text);
+    return rememberFact(clean);
   }
   if (!res.ok || !Array.isArray(data.facts)) throw new Error(data.error || "I couldn't save that just now.");
   memory.facts = data.facts;
@@ -930,6 +949,22 @@ function setView(nextView, options = {}) {
   }
 }
 
+function setOrbFace(nextFace) {
+  orbFace = nextFace === "fluid" ? "fluid" : "classic";
+  orbField.dataset.face = orbFace;
+  orbFaceButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.orbFace === orbFace));
+  });
+  store.set("aliceOrbFace", orbFace);
+  if (redrawOrb) redrawOrb();
+}
+
+orbFace = store.get("aliceOrbFace") === "fluid" ? "fluid" : "classic";
+setOrbFace(orbFace);
+orbFaceButtons.forEach((button) => {
+  button.addEventListener("click", () => setOrbFace(button.dataset.orbFace));
+});
+
 viewButtons.forEach((button) => {
   button.addEventListener("click", () => {
     unlockAudio();
@@ -1107,7 +1142,7 @@ function loadVoices() {
   const sel = $("#voice");
   if (!sel) return;
   sel.innerHTML = "";
-  sel.append(new Option("JARVIS’s default", ""));
+  sel.append(new Option("SPECTRA’s default", ""));
   voices.forEach((v) => sel.append(new Option(`${v.name} (${v.lang})`, v.name)));
   const saved = store.get("aliceVoice");
   sel.value = voices.some((v) => v.name === saved) ? saved : "";
@@ -1481,7 +1516,7 @@ async function speakAndContinue(text, timing = null) {
 }
 
 /* ---------- streaming speech ---------- */
-// Streaming replies are spoken sentence by sentence, so JARVIS starts talking
+// Streaming replies are spoken sentence by sentence, so SPECTRA starts talking
 // while the rest of the answer is still arriving.
 let streamSpeech = null;
 
@@ -1601,7 +1636,7 @@ async function playStreamChunk(item, sp) {
   if (sp.token !== speakToken || sp.cancelled) return;
   if (!sp.speaking) {
     sp.speaking = true;
-    setState("speaking", "JARVIS is replying…");
+    setState("speaking", "SPECTRA is replying…");
   }
   if (item.promise) {
     try {
@@ -1674,7 +1709,7 @@ async function readChatStream(response, onDelta, onReplace) {
         reply += event.text;
         onDelta(event.text);
       } else if (event.type === "replace") {
-        // JARVIS searched and rewrote the answer; the first attempt is discarded.
+        // SPECTRA searched and rewrote the answer; the first attempt is discarded.
         reply = "";
         if (onReplace) onReplace();
       } else if (event.type === "meta") {
@@ -1685,7 +1720,7 @@ async function readChatStream(response, onDelta, onReplace) {
         finished = true;
         break;
       } else if (event.type === "error") {
-        failure = new Error(event.error || "JARVIS's reply was cut off. Try again.");
+        failure = new Error(event.error || "SPECTRA's reply was cut off. Try again.");
         finished = true;
         break;
       }
@@ -1750,7 +1785,7 @@ async function ask(text, inputTiming = {}, options = {}) {
         if (activeRequest !== controller) return;
         if (firstTokenMs === null) {
           firstTokenMs = Math.round(performance.now() - requestStartedAt);
-          setState("speaking", "JARVIS is replying…");
+          setState("speaking", "SPECTRA is replying…");
         }
         reply += delta;
         line.textContent = reply;
@@ -1776,7 +1811,7 @@ async function ask(text, inputTiming = {}, options = {}) {
       });
       if (activeRequest !== controller) return;
       const finalReply = result.reply;
-      if (!finalReply) throw new Error("JARVIS returned an empty reply.");
+      if (!finalReply) throw new Error("SPECTRA returned an empty reply.");
 
       line.classList.remove("streaming");
       line.textContent = finalReply;
@@ -1855,7 +1890,7 @@ async function ask(text, inputTiming = {}, options = {}) {
       requestMs: Math.round(performance.now() - requestStartedAt),
       outcome: "error",
     });
-    const message = err.message || "Can’t reach JARVIS. Check your connection and try again.";
+    const message = err.message || "Can’t reach SPECTRA. Check your connection and try again.";
     if (streamSpeech) teardownStreamSpeech();
     const streamingLine = log.querySelector(".alice.streaming");
     if (streamingLine) {
@@ -2100,7 +2135,7 @@ function handleMessage(text, inputTiming = {}) {
   }
   if (rec) stopListening();
   stopSpeaking();
-  if (!pendingItem && handleMemoryCommand(text)) return;
+  if (!pendingItem && (!liveVoiceEnabled() || !liveVoiceActive()) && handleMemoryCommand(text)) return;
   // With live voice on, a typed message is another turn in the same conversation.
   if (liveVoiceEnabled()) {
     sendLiveText(text);
@@ -2417,7 +2452,7 @@ function startStandbyListening(statusMessage, isError = false) {
     if (mode !== "standby") return;
     scheduleStandbyRestart();
   };
-  setState("listening", statusMessage || "Standby mode on. Say “JARVIS” to begin.", isError);
+  setState("listening", statusMessage || "Standby mode on. Say “SPECTRA” to begin.", isError);
   try {
     recognition.start();
   } catch {
@@ -2507,7 +2542,7 @@ function setMode(nextMode, announcement, isError = false) {
   } else if (nextMode === "conversation") {
     startConversationListening(`${message} Listening.`, isError);
   } else {
-    startStandbyListening("Standby mode on. Say “JARVIS” to begin.", isError);
+    startStandbyListening("Standby mode on. Say “SPECTRA” to begin.", isError);
   }
 }
 
@@ -2566,7 +2601,7 @@ document.addEventListener("keydown", (event) => {
 $("#voice").addEventListener("change", (e) => {
   unlockAudio();
   store.set("aliceVoice", e.target.value);
-  void speakAndContinue("Hi, I’m JARVIS.");
+  void speakAndContinue("Hi, I’m SPECTRA.");
 });
 
 function sendTyped() {
@@ -2640,7 +2675,7 @@ function liveVoiceActive() {
   return Boolean(liveSession && liveSession.active);
 }
 
-// Anything JARVIS needs to say without the model's help (a result, a warning)
+// Anything SPECTRA needs to say without the model's help (a result, a warning)
 // goes into the live conversation so it is spoken in Gemini's voice.
 function sayToUser(text, timing = null) {
   if (liveVoiceActive() && typeof liveSession.sendTurn === "function") {
@@ -2675,6 +2710,7 @@ async function startLiveVoice(options = {}) {
     setState("idle", "Live voice needs Chrome or Edge, a microphone, and https or localhost.", true);
     return null;
   }
+  await loadMemory();
   unlockAudio();
   stopSpeaking();
   if (rec) stopListening();
@@ -2682,6 +2718,11 @@ async function startLiveVoice(options = {}) {
   const session = window.AliceLive.create({
     getUserName,
     getPcEnabled: () => pcControlEnabledInput.checked,
+    getMemoryFacts: () => memory.facts.map((fact) => fact.text),
+    getMemoryTranscript: () => history.slice(-12).map((entry) => ({
+      role: entry.role,
+      content: entry.content.slice(0, 800),
+    })),
     onState: (next) => {
       if (liveSession !== session) return;
       if (liveStatusEl) liveStatusEl.textContent = `Live voice: ${next}`;
@@ -2694,16 +2735,27 @@ async function startLiveVoice(options = {}) {
       if (liveSession !== session) return;
       announceStatus(message, isError === true);
     },
+    onAudioLevel: (level, source) => {
+      const bounded = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+      if (source === "input") orbInputLevel = bounded;
+      else if (source === "output") orbOutputLevel = bounded;
+    },
     onUserTranscript: (text, final) => {
       if (liveSession !== session) return;
-      if (final) addLine("user", text, { mirror: false });
+      if (final) {
+        addLine("user", text, { mirror: false });
+        pushHistory({ role: "user", content: text });
+      }
       else if (state === "listening") statusEl.textContent = text;
     },
     onAssistantTranscript: (text, final) => {
       if (liveSession !== session) return;
       // No captions in voice mode: the text belongs to the Text view.
       captionEl.textContent = "";
-      if (final) addLine("alice", text, { mirror: false });
+      if (final) {
+        addLine("alice", text, { mirror: false });
+        pushHistory({ role: "assistant", content: text });
+      }
     },
     onToolCall: (call) => handleLiveToolCall(call),
     onEnded: (message) => {
@@ -2734,13 +2786,18 @@ async function startLiveVoice(options = {}) {
 function sendLiveText(text) {
   const clean = String(text || "").trim();
   if (!clean) return;
-  addLine("user", clean, { mirror: false });
   if (liveSession) {
+    addLine("user", clean, { mirror: false });
+    pushHistory({ role: "user", content: clean });
     liveSession.sendTurn(clean);
     return;
   }
   void startLiveVoice({ tapFallback: false }).then((session) => {
-    if (session) session.sendTurn(clean);
+    if (session) {
+      addLine("user", clean, { mirror: false });
+      pushHistory({ role: "user", content: clean });
+      session.sendTurn(clean);
+    }
     else ask(clean, { source: "typed" });
   });
 }
@@ -2761,6 +2818,54 @@ async function handleLiveToolCall(call) {
   const args = (call && call.args) || {};
   const batch = call && call.batch;
 
+  if (name === "remember_fact") {
+    const text = sanitizeMemoryText(args.text);
+    if (!text) return { result: "invalid_memory: ask the user to give a short fact without an email address or link." };
+    try {
+      await rememberFact(text);
+      return { result: `Saved memory: ${text}` };
+    } catch {
+      return { result: "The memory could not be saved. Tell the user it was not saved." };
+    }
+  }
+
+  if (name === "recall_memory") {
+    await loadMemory();
+    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+    const matches = query
+      ? memory.facts.filter((fact) => fact.text.toLowerCase().includes(query))
+      : memory.facts;
+    const facts = matches.length ? matches : query ? memory.facts : [];
+    if (!facts.length) return { result: "No saved memories are available." };
+    const text = facts.map((fact) => fact.text).join("\n").slice(0, 6000);
+    return { result: `Saved memories:\n${text}` };
+  }
+
+  if (name === "forget_memory") {
+    const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+    if (query.length < 2) return { result: "invalid_memory_query" };
+    const matches = memory.facts.filter((fact) => fact.text.toLowerCase().includes(query));
+    if (!matches.length) return { result: "No saved memory matched that phrase." };
+    if (matches.length > 1) {
+      return { result: `More than one memory matched. Ask which one to forget: ${matches.map((fact) => fact.text).join("; ")}` };
+    }
+    try {
+      await forgetFact(matches[0].id);
+      return { result: `Forgotten memory: ${matches[0].text}` };
+    } catch {
+      return { result: "The memory could not be deleted. Tell the user it was not forgotten." };
+    }
+  }
+
+  if (name === "forget_all_memories") {
+    try {
+      await forgetAllFacts();
+      return { result: "All saved memories were cleared." };
+    } catch {
+      return { result: "The memories could not be cleared. Tell the user they were not deleted." };
+    }
+  }
+
   if (name === "web_search") {
     const query = typeof args.query === "string" ? args.query.trim().slice(0, 300) : "";
     if (!query) return { result: "empty_query" };
@@ -2776,6 +2881,25 @@ async function handleLiveToolCall(call) {
       return { result: data.summary };
     } catch {
       return { result: "Search failed; tell the user search is unavailable right now." };
+    }
+  }
+
+  if (name === "bible_verse") {
+    const reference = typeof args.reference === "string" ? args.reference.trim().slice(0, 120) : "";
+    const topic = typeof args.topic === "string" ? args.topic.trim().slice(0, 120) : "";
+    if (!reference && !topic) return { result: "bible_query: ask for a reference such as John 3:16, or a topic." };
+    try {
+      const res = await authenticatedFetch("/api/bible", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reference ? { reference } : { topic }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { result: "The Bible lookup is unavailable right now; tell the user that instead of quoting from memory." };
+      if (!data.summary) return { result: "No verse came back; say you could not retrieve it rather than quoting from memory." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The Bible lookup failed; say so rather than quoting from memory." };
     }
   }
 
@@ -2882,18 +3006,26 @@ updateModeUI();
 
 /* ---------- particle orb ---------- */
 // A sphere of dots that breathes while idle, opens up while listening,
-// tightens while thinking and swells while JARVIS speaks.
+// tightens while thinking and swells while SPECTRA speaks.
 const orbCanvas = $("#orb-canvas");
 const orbCtx = orbCanvas && typeof orbCanvas.getContext === "function" ? orbCanvas.getContext("2d") : null;
 const ORB_PRESETS = {
-  idle: { spin: 0.1, radius: 0.4, jitter: 0.016, glow: 0.22, converge: 0 },
-  listening: { spin: 0.2, radius: 0.44, jitter: 0.032, glow: 0.46, converge: 0 },
-  thinking: { spin: 0.62, radius: 0.33, jitter: 0.022, glow: 0.32, converge: 0.62 },
-  speaking: { spin: 0.24, radius: 0.46, jitter: 0.046, glow: 0.6, converge: 0 },
+  idle: { spin: 0.11, radius: 0.47, jitter: 0.028, glow: 0.24, converge: 0 },
+  listening: { spin: 0.18, radius: 0.5, jitter: 0.045, glow: 0.42, converge: 0 },
+  thinking: { spin: 0.48, radius: 0.39, jitter: 0.04, glow: 0.34, converge: 0.42 },
+  speaking: { spin: 0.22, radius: 0.52, jitter: 0.055, glow: 0.58, converge: 0 },
+};
+const FLUID_PRESETS = {
+  idle: { speed: 0.008, swirl: 1, pulseAmp: 0.03, pulseFreq: 2, spread: 1, hueBase: 192, hueRange: 22 },
+  listening: { speed: 0.012, swirl: 0.6, pulseAmp: 0.08, pulseFreq: 3.5, spread: 0.86, hueBase: 185, hueRange: 30 },
+  thinking: { speed: 0.026, swirl: 2.6, pulseAmp: 0.04, pulseFreq: 6, spread: 0.95, hueBase: 196, hueRange: 35 },
+  speaking: { speed: 0.018, swirl: 1.5, pulseAmp: 0.14, pulseFreq: 9, spread: 1.08, hueBase: 188, hueRange: 35 },
 };
 
 if (orbCanvas && orbCtx) {
-  const COUNT = 820;
+  const compact = window.matchMedia && window.matchMedia("(max-width: 600px)").matches;
+  const lowPower = navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4;
+  const COUNT = compact ? 1200 : lowPower ? 1400 : 1800;
   const GOLDEN = Math.PI * (3 - Math.sqrt(5));
   const particles = [];
   for (let index = 0; index < COUNT; index++) {
@@ -2907,12 +3039,38 @@ if (orbCanvas && orbCtx) {
       phase: Math.random() * Math.PI * 2,
       speed: 0.55 + Math.random() * 0.9,
       spark: Math.random() > 0.93,
+      radial: 0.28 + 0.72 * Math.cbrt(Math.random()),
+    });
+  }
+  const FLUID_PARTICLE_COUNT = compact ? 800 : 1100;
+  const fluidParticles = [];
+  for (let index = 0; index < FLUID_PARTICLE_COUNT; index++) {
+    fluidParticles.push({
+      basePhi: Math.acos(1 - (2 * (index + 0.5)) / FLUID_PARTICLE_COUNT),
+      baseTheta: Math.PI * (1 + Math.sqrt(5)) * index,
+      shell: 0.55 + Math.random() * 0.45,
+      phase: Math.random() * Math.PI * 2,
+      size: 0.9 + Math.random() * 1.8,
+      hueOffset: Math.random() - 0.5,
     });
   }
 
-  const visual = { spin: 0.1, radius: 0.4, jitter: 0.016, glow: 0.22, converge: 0 };
+  const visual = { spin: 0.11, radius: 0.47, jitter: 0.028, glow: 0.24, converge: 0, audio: 0 };
+  const fluidVisual = { speed: 0.008, swirl: 1, pulseAmp: 0.03, pulseFreq: 2, spread: 1, hueBase: 192, hueRange: 22 };
   const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let width = 0, height = 0, angle = 0, lastFrame = 0, frameId = 0;
+  let width = 0, height = 0, angle = 0, fluidTime = 0, lastFrame = 0, frameId = 0;
+  const pointer = { x: -9999, y: -9999, active: false };
+
+  function fluidField(x, y, z, time) {
+    const n1 = Math.sin(x * 2.4 + time) * Math.cos(y * 2.4 - time * 0.8);
+    const n2 = Math.sin(y * 2.7 + time * 1.1) * Math.cos(z * 2.2 + time * 0.7);
+    const n3 = Math.sin(z * 2.5 - time * 0.9) * Math.cos(x * 2.3 + time);
+    return {
+      dx: (n2 - n3) * 0.14,
+      dy: (n3 - n1) * 0.14,
+      dz: (n1 - n2) * 0.14,
+    };
+  }
 
   function resizeOrb() {
     const rect = orbCanvas.getBoundingClientRect();
@@ -2930,14 +3088,24 @@ if (orbCanvas && orbCtx) {
     const cx = width / 2;
     const cy = height / 2;
     const base = Math.min(width, height) / 2;
+
+    if (orbFace === "fluid") {
+      orbCtx.globalCompositeOperation = "destination-out";
+      orbCtx.fillStyle = "rgba(0, 0, 0, 0.28)";
+      orbCtx.fillRect(0, 0, width, height);
+      orbCtx.globalCompositeOperation = "lighter";
+      drawFluidOrb(cx, cy, base);
+      orbCtx.globalCompositeOperation = "source-over";
+      return;
+    }
+
     orbCtx.clearRect(0, 0, width, height);
     orbCtx.globalCompositeOperation = "lighter";
-
-    const pulse = 0.9 + 0.1 * Math.sin(now * 0.0012);
-    const glowRadius = Math.max(1, base * 0.66 * pulse);
+    const pulse = 0.9 + 0.1 * Math.sin(now * 0.0012) + visual.audio * 0.15;
+    const glowRadius = Math.max(1, base * (0.68 + visual.audio * 0.16) * pulse);
     const glow = orbCtx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
-    glow.addColorStop(0, `rgba(120, 240, 255, ${0.14 + visual.glow * 0.26})`);
-    glow.addColorStop(0.42, `rgba(58, 196, 232, ${0.05 + visual.glow * 0.12})`);
+    glow.addColorStop(0, `rgba(120, 240, 255, ${0.14 + visual.glow * 0.26 + visual.audio * 0.12})`);
+    glow.addColorStop(0.42, `rgba(58, 196, 232, ${0.05 + visual.glow * 0.12 + visual.audio * 0.06})`);
     glow.addColorStop(1, "rgba(8, 34, 58, 0)");
     orbCtx.fillStyle = glow;
     orbCtx.beginPath();
@@ -2947,11 +3115,14 @@ if (orbCanvas && orbCtx) {
     const tilt = 0.34;
     const cosTilt = Math.cos(tilt);
     const sinTilt = Math.sin(tilt);
-    const radius = base * visual.radius * (1 - visual.converge * 0.1);
+    const radius = base * visual.radius * (1 - visual.converge * 0.1) * (1 + visual.audio * 0.12);
+    const time = now * 0.001;
 
     for (const particle of particles) {
-      const wobble = 1 + visual.jitter * Math.sin(now * 0.0017 * particle.speed + particle.phase);
-      const spinAngle = angle * (0.55 + particle.speed * 0.5);
+      const flow = Math.sin(time * 0.72 * particle.speed + particle.phase + particle.y * 3);
+      const drift = Math.cos(time * 0.48 * particle.speed + particle.phase + particle.x * 4);
+      const wobble = 1 + visual.jitter * flow + visual.audio * (0.11 + flow * 0.08);
+      const spinAngle = angle * (0.55 + particle.speed * 0.5) + flow * 0.045;
       const cosA = Math.cos(spinAngle);
       const sinA = Math.sin(spinAngle);
       const x1 = particle.x * cosA + particle.z * sinA;
@@ -2959,13 +3130,16 @@ if (orbCanvas && orbCtx) {
       const y2 = particle.y * cosTilt - z1 * sinTilt;
       const z2 = particle.y * sinTilt + z1 * cosTilt;
       const depth = (z2 + 1) / 2;
-      const scale = radius * wobble;
+      const scale = radius * particle.radial * wobble;
+      const flowStrength = visual.jitter + visual.audio * 0.12;
+      const flowX = flow * flowStrength * 0.8;
+      const flowY = drift * flowStrength * 0.8;
 
-      const px = cx + x1 * scale;
-      const py = cy + y2 * scale * 0.97;
-      const alpha = Math.min(0.95, 0.08 + depth * 0.44 + visual.glow * 0.2);
-      const dotScale = Math.max(0.8, base / 210);
-      const size = (0.55 + depth * 1.45 + visual.glow * 0.35) * dotScale;
+      const px = cx + (x1 + flowX) * scale;
+      const py = cy + (y2 + flowY) * scale * 0.97;
+      const alpha = Math.min(0.98, 0.1 + depth * 0.46 + visual.glow * 0.2 + visual.audio * 0.12);
+      const dotScale = Math.max(0.9, base / 180);
+      const size = (0.72 + depth * 1.8 + visual.glow * 0.4 + visual.audio * 0.72) * dotScale;
 
       orbCtx.fillStyle = particle.spark
         ? `rgba(233, 252, 255, ${Math.min(0.98, alpha + 0.28)})`
@@ -2978,6 +3152,75 @@ if (orbCanvas && orbCtx) {
     orbCtx.globalCompositeOperation = "source-over";
   }
 
+  function drawFluidOrb(cx, cy, base) {
+    const speakingWave = orb.dataset.state === "speaking"
+      ? (Math.sin(fluidTime * 14) * 0.5 + Math.sin(fluidTime * 23) * 0.5) * fluidVisual.pulseAmp
+      : Math.sin(fluidTime * fluidVisual.pulseFreq) * fluidVisual.pulseAmp;
+    const audio = orb.dataset.state === "speaking" ? orbOutputLevel : orb.dataset.state === "listening" ? orbInputLevel : 0;
+    const radius = base * 0.56 * (fluidVisual.spread + speakingWave + audio * 0.14);
+
+    const core = orbCtx.createRadialGradient(cx, cy, 0, cx, cy, radius * 1.15);
+    core.addColorStop(0, `hsla(${fluidVisual.hueBase}, 95%, 60%, 0.14)`);
+    core.addColorStop(0.55, `hsla(${fluidVisual.hueBase + 15}, 90%, 45%, 0.05)`);
+    core.addColorStop(1, "rgba(3, 7, 18, 0)");
+    orbCtx.fillStyle = core;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, radius * 1.15, 0, Math.PI * 2);
+    orbCtx.fill();
+
+    const rotY = fluidTime * 0.65 * fluidVisual.swirl;
+    const rotX = Math.sin(fluidTime * 0.4) * 0.35;
+    const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+    const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+    const fov = 2.6;
+
+    for (let i = 0; i < fluidParticles.length; i++) {
+      const p = fluidParticles[i];
+      const ripple = Math.sin(p.basePhi * 5 + fluidTime * 3 + p.phase) * 0.05;
+      const r = p.shell + ripple;
+
+      let ux = r * Math.sin(p.basePhi) * Math.cos(p.baseTheta);
+      let uy = r * Math.cos(p.basePhi);
+      let uz = r * Math.sin(p.basePhi) * Math.sin(p.baseTheta);
+
+      const flow = fluidField(ux, uy, uz, fluidTime * 2.2);
+      ux += flow.dx;
+      uy += flow.dy;
+      uz += flow.dz;
+
+      const x1 = ux * cosY - uz * sinY;
+      const z1 = uz * cosY + ux * sinY;
+      const y2 = uy * cosX - z1 * sinX;
+      const z2 = z1 * cosX + uy * sinX;
+
+      const depthScale = fov / (fov + z2);
+      let px = cx + x1 * radius * depthScale;
+      let py = cy + y2 * radius * depthScale;
+
+      if (pointer.active) {
+        const dx = px - pointer.x;
+        const dy = py - pointer.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance < 110 && distance > 0.1) {
+          const force = (1 - distance / 110) * 22;
+          px += (dx / distance) * force;
+          py += (dy / distance) * force;
+        }
+      }
+
+      const alpha = Math.max(0.08, Math.min(0.95, (1 - z2) * 0.55 + audio * 0.12));
+      const size = Math.max(0.5, p.size * depthScale);
+      const hue = fluidVisual.hueBase + p.hueOffset * fluidVisual.hueRange + z2 * 15;
+
+      orbCtx.fillStyle = `hsla(${hue}, 95%, 65%, ${alpha})`;
+      orbCtx.beginPath();
+      orbCtx.arc(px, py, size, 0, Math.PI * 2);
+      orbCtx.fill();
+    }
+  }
+
+  redrawOrb = () => drawOrb(performance.now());
+
   function orbFrame(now) {
     frameId = requestAnimationFrame(orbFrame);
     if (document.hidden) {
@@ -2988,11 +3231,23 @@ if (orbCanvas && orbCtx) {
     lastFrame = now;
 
     const preset = ORB_PRESETS[orb.dataset.state] || ORB_PRESETS.idle;
+    const fluidPreset = FLUID_PRESETS[orb.dataset.state] || FLUID_PRESETS.idle;
     const blend = 1 - Math.pow(0.0015, delta / 1000);
     for (const key of ["spin", "radius", "jitter", "glow", "converge"]) {
       visual[key] += (preset[key] - visual[key]) * blend;
     }
-    angle += (visual.spin * delta) / 1000;
+    for (const key of Object.keys(fluidPreset)) {
+      fluidVisual[key] += (fluidPreset[key] - fluidVisual[key]) * blend;
+    }
+    const audioTarget = orb.dataset.state === "speaking"
+      ? orbOutputLevel
+      : orb.dataset.state === "listening"
+        ? orbInputLevel
+        : 0;
+    const audioBlend = 1 - Math.exp(-delta / (audioTarget > visual.audio ? 55 : 240));
+    visual.audio += (audioTarget - visual.audio) * audioBlend;
+    angle += ((visual.spin + visual.audio * 0.34) * delta) / 1000;
+    fluidTime += fluidVisual.speed * delta / 16.67;
     drawOrb(now);
   }
 
@@ -3013,4 +3268,13 @@ if (orbCanvas && orbCtx) {
   });
 
   orbCanvas.addEventListener("click", () => orb.click());
+  orbCanvas.addEventListener("pointermove", (event) => {
+    const rect = orbCanvas.getBoundingClientRect();
+    pointer.x = event.clientX - rect.left;
+    pointer.y = event.clientY - rect.top;
+    pointer.active = true;
+  });
+  orbCanvas.addEventListener("pointerleave", () => {
+    pointer.active = false;
+  });
 }
