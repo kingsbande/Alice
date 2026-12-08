@@ -11,6 +11,29 @@ const {
 const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("./_persona.js");
 const { buildBibleMessage, detectBibleRequest, lookUpBible } = require("./_bible.js");
 const {
+  buildStudyMessage,
+  detectStudyRequest,
+  lookUpStudy,
+} = require("./_study.js");
+const {
+  buildCalendarMessage,
+  buildCalendarSetupMessage,
+  buildCalendarWriteSetupMessage,
+  canWriteCalendar,
+  detectCalendarRequest,
+  detectCalendarWriteRequest,
+  isCalendarConfigured,
+  listEvents,
+} = require("./_calendar.js");
+const {
+  buildPlacesLocationMessage,
+  buildPlacesMessage,
+  buildPlacesSetupMessage,
+  detectPlacesRequest,
+  isPlacesConfigured,
+  searchPlaces,
+} = require("./_places.js");
+const {
   TOOLS_BY_NAME,
   sanitizePcCapabilities,
   selectTools,
@@ -610,6 +633,9 @@ module.exports = async (req, res) => {
     email: Boolean(process.env.SMTP_USER && process.env.SMTP_APP_PASSWORD),
     calling: Boolean(process.env.PHONE_CONTACTS_JSON),
     pc: hasPcCapabilities && pcCapabilities.controls.length > 0,
+    calendar: isCalendarConfigured(),
+    calendarWrite: canWriteCalendar(),
+    places: isPlacesConfigured(),
   });
   const messages = [
     { role: "system", content: buildSystemPrompt(userName, toolPrompts(selected), factsBlock, capabilitiesText) },
@@ -626,6 +652,16 @@ module.exports = async (req, res) => {
   // A scripture request is answered from the providers' own text, not from the
   // model's memory of it, so the verse cannot be misquoted or invented.
   const bibleRequest = detectBibleRequest(latestUserMessage);
+  // A word-study request is answered from the providers' own text as well: a
+  // definition, a list of related words, or a Wikipedia summary. This is detected
+  // independently of the verse, because one question can be both — "what does
+  // propitiation mean in Romans 3:25" needs the passage and the definition.
+  const studyRequest = detectStudyRequest(latestUserMessage);
+  // The calendar and the map are both answered from the provider's own data, for
+  // the same reason as scripture: a schedule and a business address are facts a
+  // model cannot be trusted to remember.
+  const calendarRequest = detectCalendarRequest(latestUserMessage);
+  const placesRequest = detectPlacesRequest(latestUserMessage);
   const searchQuery = buildSearchQuery(history);
   let searchAttempted = false;
   const weatherRequest = getWeatherRequest(history);
@@ -651,6 +687,47 @@ module.exports = async (req, res) => {
       role: "system",
       content: buildBibleMessage(bibleRequest, bibleData),
     });
+    // A word singled out of that verse is answered too, with the definition placed
+    // after the passage so the model reads the word against the text it appears in.
+    if (studyRequest) {
+      const studyData = await lookUpStudy(studyRequest).catch(() => null);
+      messages.splice(2, 0, {
+        role: "system",
+        content: buildStudyMessage(studyRequest, studyData),
+      });
+    }
+  } else if (studyRequest) {
+    const studyData = await lookUpStudy(studyRequest).catch(() => null);
+    messages.splice(1, 0, {
+      role: "system",
+      content: buildStudyMessage(studyRequest, studyData),
+    });
+  } else if (calendarRequest) {
+    if (!isCalendarConfigured()) {
+      messages.splice(1, 0, { role: "system", content: buildCalendarSetupMessage() });
+    } else {
+      const agendaData = await listEvents(calendarRequest.range).catch(() => null);
+      messages.splice(1, 0, {
+        role: "system",
+        content: buildCalendarMessage(calendarRequest, agendaData),
+      });
+    }
+  } else if (detectCalendarWriteRequest(latestUserMessage) && !canWriteCalendar()) {
+    // Without OAuth there is no write tool, so the limit is stated rather than
+    // leaving the model free to say an event was added.
+    messages.splice(1, 0, { role: "system", content: buildCalendarWriteSetupMessage() });
+  } else if (placesRequest) {
+    if (!isPlacesConfigured()) {
+      messages.splice(1, 0, { role: "system", content: buildPlacesSetupMessage() });
+    } else if (!placesRequest.location) {
+      messages.splice(1, 0, { role: "system", content: buildPlacesLocationMessage(placesRequest) });
+    } else {
+      const placesData = await searchPlaces(placesRequest).catch(() => null);
+      messages.splice(1, 0, {
+        role: "system",
+        content: buildPlacesMessage(placesRequest, placesData),
+      });
+    }
   } else if (canSearch && needsSearch(latestUserMessage)) {
     searchAttempted = true;
     const searchData = await searchWeb(searchQuery);

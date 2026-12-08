@@ -13,6 +13,8 @@
 const { checkAccess } = require("./_auth.js");
 const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("./_persona.js");
 const { PC_ACTIONS, TOOLS_BY_NAME } = require("./_tools.js");
+const { canWriteCalendar, isCalendarConfigured } = require("./_calendar.js");
+const { isPlacesConfigured } = require("./_places.js");
 const {
   buildFactsBlock,
   getFacts,
@@ -112,6 +114,11 @@ function buildInstruction(userName, factsBlock = "", transcriptBlock = "", capab
     "For anything that changes — news, prices, scores, who currently holds a role, today's events — call web_search before answering, " +
     "and never say you lack real-time information without trying it. " +
     "For Bible verses or scripture, call bible_verse with a reference or a topic and read back what it returns; never recite a verse from memory and never invent one. " +
+    "For what a word means, call define_word and use the meaning it returns; for synonyms, antonyms or similar words, call related_words. Never invent a definition or a synonym. " +
+    "For background on a person, place or idea, call wiki_lookup and use only the summary it returns. " +
+    "For what is on the user's calendar, call calendar_agenda and read only what it returns. " +
+    "To add an event call calendar_create, and to cancel one call calendar_delete; both only show a card, so never say it happened until the user confirms and a tool reports it. " +
+    "For a nearby business, shop or service, call find_places with what to look for and the city or town; if no location is known, ask for one first. Never list a business from memory. " +
     "You can never send email or control the PC yourself; call the tools and the user will confirm. " +
     "Never say an email was sent or an action was done until a tool tells you it happened. " +
     (capabilitiesText ? `\n${capabilitiesText}` : "") +
@@ -275,6 +282,92 @@ function bibleDeclaration() {
   };
 }
 
+// A word is looked up, never recalled: the definition comes back from the provider
+// so a spoken answer cannot invent a meaning.
+function defineDeclaration() {
+  return {
+    name: "define_word",
+    description:
+      "Look up the dictionary meaning of one English word, such as grace, selah or propitiation. Always call this before explaining what a word means: never define a word from memory.",
+    parameters: {
+      type: "object",
+      properties: {
+        word: { type: "string", description: "One word, for example grace." },
+      },
+      required: ["word"],
+    },
+  };
+}
+
+// Related words come from Datamuse, never from the model's own list.
+function relatedDeclaration() {
+  return {
+    name: "related_words",
+    description:
+      "Find synonyms, antonyms and similar words for one word or short phrase, using Datamuse. Call this when the user asks for another word for something, or for words related to a word in a verse.",
+    parameters: {
+      type: "object",
+      properties: {
+        word: { type: "string", description: "One word or a short phrase, for example grace or still waters." },
+      },
+      required: ["word"],
+    },
+  };
+}
+
+// Wikipedia supplies background, not scripture: the summary is quoted, not recalled.
+function wikiDeclaration() {
+  return {
+    name: "wiki_lookup",
+    description:
+      "Look up a short Wikipedia summary for a person, place, book or idea, for example the Book of Jonah or Martin Luther. Use it for background only, and never as scripture.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "A topic or name, for example Book of Jonah." },
+      },
+      required: ["query"],
+    },
+  };
+}
+
+// The agenda is read, never recalled: the events come back from the calendar so a
+// spoken answer cannot invent an appointment.
+function calendarDeclaration() {
+  return {
+    name: "calendar_agenda",
+    description:
+      "Read the user's Google Calendar for a day or a range: today, tomorrow, next Tuesday, this week. Read-only, so it cannot add, move or cancel anything.",
+    parameters: {
+      type: "object",
+      properties: {
+        when: {
+          type: "string",
+          description: "The day or range to read, such as today, tomorrow, next Monday or this week. Leave empty for the next seven days.",
+        },
+      },
+    },
+  };
+}
+
+// Listings come from the Google Maps Scraper, never from the model's own knowledge
+// of a town. A location is required because Google Maps needs somewhere to look.
+function placesDeclaration() {
+  return {
+    name: "find_places",
+    description:
+      "Find nearby businesses, shops or services on Google Maps, with their address, rating and phone. Always call this before naming a local business: never list one from memory.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "What to look for, for example coffee shops or hardware store." },
+        location: { type: "string", description: "The city or town to search in, for example Blantyre. Ask for it if you do not know it." },
+      },
+      required: ["query"],
+    },
+  };
+}
+
 // Calling is a hand-off: the server resolves the number only after the user agrees,
 // so the model never sees one.
 function callContactDeclaration() {
@@ -338,15 +431,26 @@ function memoryToolDeclarations() {
   ];
 }
 
-function buildTools({ pcEnabled, search }) {
+function buildTools({ pcEnabled, search, calendar = false, calendarWrite = false, places = false }) {
   const declarations = [
     webSearchDeclaration(),
     bibleDeclaration(),
+    defineDeclaration(),
+    relatedDeclaration(),
+    wikiDeclaration(),
+    ...(calendar ? [calendarDeclaration()] : []),
+    ...(places ? [placesDeclaration()] : []),
     callContactDeclaration(),
     ...memoryToolDeclarations(),
   ];
   const draft = TOOLS_BY_NAME.get("draft_email");
   declarations.push({ name: draft.name, description: draft.description, parameters: toLiveSchema(draft.parameters) });
+
+  // Calendar writes are cards on screen, exactly as in the typed flow.
+  for (const name of calendarWrite ? ["calendar_create", "calendar_delete"] : []) {
+    const tool = TOOLS_BY_NAME.get(name);
+    if (tool) declarations.push({ name: tool.name, description: tool.description, parameters: toLiveSchema(tool.parameters) });
+  }
 
   // A timer needs nothing from the server, so it can run as soon as it is asked for.
   const timer = TOOLS_BY_NAME.get("set_timer");
@@ -383,11 +487,17 @@ const LOCKED_FIELDS = [
 function buildSetup({ model, voice, userName, pcEnabled, search, factsBlock, transcriptBlock }) {
   // The live session always carries web_search, so search counts as available
   // here; everything else follows the deployment's own configuration.
+  const calendar = isCalendarConfigured();
+  const calendarWrite = canWriteCalendar();
+  const places = isPlacesConfigured();
   const capabilitiesText = capabilitiesBrief({
     search: true,
     email: Boolean(process.env.SMTP_USER && process.env.SMTP_APP_PASSWORD),
     calling: Boolean(process.env.PHONE_CONTACTS_JSON),
     pc: Boolean(pcEnabled),
+    calendar,
+    calendarWrite,
+    places,
   });
   return {
     model: `models/${model}`,
@@ -401,7 +511,7 @@ function buildSetup({ model, voice, userName, pcEnabled, search, factsBlock, tra
       },
     },
     systemInstruction: { parts: [{ text: buildInstruction(userName, factsBlock, transcriptBlock, capabilitiesText) }] },
-    tools: buildTools({ pcEnabled, search }),
+    tools: buildTools({ pcEnabled, search, calendar, calendarWrite, places }),
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     // sessionResumption is deliberately not set here: it is outside the mask so

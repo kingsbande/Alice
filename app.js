@@ -86,6 +86,8 @@ const CLIENT_TOOLS = {
   pc_action: { label: "Confirm PC action", run: confirmPendingPcAction },
   call_contact: { label: "Confirm call", run: dialPendingContact },
   set_timer: { label: "Timer", run: () => {} },
+  calendar_create: { label: "New calendar event", run: confirmPendingCalendarCreate },
+  calendar_delete: { label: "Delete calendar event", run: confirmPendingCalendarDelete },
 };
 const CONVERSATION_END_PATTERN = /^(?:goodbye|that's all|stop listening|thank you,? that's all)\b/i;
 const WAKE_WORD_PATTERN = /\b(hey |ok |okay )?spectra\b/i;
@@ -94,7 +96,9 @@ function updateControls() {
   sendButton.disabled = state === "thinking" || streamInFlight || !box.value.trim();
   if (draftCard) {
     draftCard.querySelectorAll("button, input, textarea").forEach((control) => {
-      control.disabled = state === "thinking";
+      // A delete card's button also stays disabled until a real event is matched.
+      const needsEvent = control.dataset.requiresEvent === "1";
+      control.disabled = state === "thinking" || (needsEvent && !(pendingItem && pendingItem.event));
     });
   }
 }
@@ -307,6 +311,8 @@ function renderDraftCard() {
   const isEmailDraft = toolName === "draft_email";
   const isPcAction = toolName === "pc_action";
   const isCallContact = toolName === "call_contact";
+  const isCalendarCreate = toolName === "calendar_create";
+  const isCalendarDelete = toolName === "calendar_delete";
   const pendingDraft = isEmailDraft ? pendingItem.args : null;
   const label = (CLIENT_TOOLS[toolName] && CLIENT_TOOLS[toolName].label) || "Action";
   card.setAttribute("aria-label", isPcAction ? "PC action confirmation" : `${label} card`);
@@ -466,6 +472,54 @@ function renderDraftCard() {
 
     if (!pendingItem.number && !pendingItem.error && !pendingItem.lookingUp) {
       void resolveContactNumber(pendingItem);
+    }
+  } else if (isCalendarCreate || isCalendarDelete) {
+    const details = document.createElement("div");
+    if (isCalendarCreate) {
+      const event = pendingItem.args;
+      addDraftField(details, "Event", event.title);
+      addDraftField(details, "When", event.allDay
+        ? `${event.date}, all day`
+        : `${event.date}, ${event.start} to ${event.end}`);
+      if (event.location) addDraftField(details, "Where", event.location);
+      const note = document.createElement("p");
+      note.textContent = "Nothing is written to your calendar until you press Add event.";
+      details.append(note);
+    } else {
+      const target = pendingItem.event;
+      addDraftField(details, "Event", target ? target.title : pendingItem.args.title);
+      if (target && target.when) addDraftField(details, "When", target.when);
+      if (pendingItem.error) {
+        const note = document.createElement("p");
+        note.textContent = pendingItem.error;
+        details.append(note);
+      }
+    }
+    card.append(details);
+
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const confirm = document.createElement("button");
+    confirm.type = "button";
+    confirm.className = "primary";
+    confirm.textContent = isCalendarCreate ? "Add event" : "Delete event";
+    if (isCalendarDelete) confirm.dataset.requiresEvent = "1";
+    confirm.disabled = isCalendarDelete && !pendingItem.event;
+    confirm.addEventListener("click", () => {
+      if (isCalendarCreate) void confirmPendingCalendarCreate();
+      else void confirmPendingCalendarDelete();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", () => cancelPendingItem(false));
+    actions.append(confirm, cancel);
+    card.append(actions);
+
+    // A deletion acts on a real event id, so the match is looked up before the
+    // button can be pressed; the id itself never reaches the model.
+    if (isCalendarDelete && !pendingItem.event && !pendingItem.error && !pendingItem.lookingUp) {
+      void resolveCalendarTarget(pendingItem);
     }
   } else if (toolName === "set_timer") {
     const details = document.createElement("div");
@@ -1934,7 +1988,64 @@ function validateClientTool(tool) {
     const label = typeof args.label === "string" ? args.label.trim().slice(0, 80) : "";
     return { name: "set_timer", args: { seconds: Math.round(seconds), label } };
   }
+  if (tool.name === "calendar_create") {
+    const event = validateCalendarCreate(args);
+    return event ? { name: "calendar_create", args: event } : null;
+  }
+  if (tool.name === "calendar_delete") {
+    const target = validateCalendarDelete(args);
+    return target ? { name: "calendar_delete", args: target } : null;
+  }
   return null;
+}
+
+// The server checks these too: the browser copy only decides what may be shown.
+function validateCalendarCreate(value) {
+  if (!value || typeof value.title !== "string" || typeof value.date !== "string") return null;
+  const title = value.title.replace(/\s+/g, " ").trim().slice(0, 160);
+  if (title.length < 2) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value.date)) return null;
+
+  const isClock = (clock) => typeof clock === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(clock);
+  const start = typeof value.start === "string" ? value.start.trim() : "";
+  let end = typeof value.end === "string" ? value.end.trim() : "";
+  if (!start) {
+    if (end) return null;
+    return {
+      title,
+      date: value.date,
+      start: "",
+      end: "",
+      location: typeof value.location === "string" ? value.location.trim().slice(0, 160) : "",
+      description: typeof value.description === "string" ? value.description.trim().slice(0, 1000) : "",
+      allDay: true,
+    };
+  }
+  if (!isClock(start)) return null;
+  if (!end) {
+    const [hours, minutes] = start.split(":").map(Number);
+    const total = Math.min(23 * 60 + 59, hours * 60 + minutes + 60);
+    end = `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  }
+  if (!isClock(end) || end <= start) return null;
+  return {
+    title,
+    date: value.date,
+    start,
+    end,
+    location: typeof value.location === "string" ? value.location.trim().slice(0, 160) : "",
+    description: typeof value.description === "string" ? value.description.trim().slice(0, 1000) : "",
+    allDay: false,
+  };
+}
+
+function validateCalendarDelete(value) {
+  if (!value || typeof value.title !== "string") return null;
+  const title = value.title.replace(/\s+/g, " ").trim().slice(0, 160);
+  if (title.length < 2) return null;
+  const date = typeof value.date === "string" ? value.date.trim() : "";
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  return { title, date };
 }
 
 // Names only: a number here would put a phone number into the transcript, and the
@@ -2046,6 +2157,111 @@ async function sendPendingDraft(options = {}) {
     else if (mode === "standby") startStandbyListening(error.message, true);
     return false;
   }
+}
+
+// One sentence the user can act on, chosen from the route's own error code.
+function calendarErrorMessage(data, fallback) {
+  if (data && data.error === "calendar_not_configured") return "Your calendar isn't connected on the server yet.";
+  if (data && data.error === "calendar_read_only") return "Adding or deleting events needs the Google OAuth credentials, not an API key.";
+  if (data && data.error === "calendar_write_failed") return data.message || fallback;
+  if (data && data.error === "event") return "That event was not valid; ask again with a title and a day.";
+  return fallback;
+}
+
+// One calendar write: the POST, the sentence on success, and the honest error otherwise.
+// Both cards end up here, so the add and the delete cannot drift apart.
+async function runCalendarWrite({ body, thinking, done, failed, options }) {
+  if (!liveVoiceActive()) setState("thinking", thinking);
+  try {
+    const res = await authenticatedFetch("/api/calendar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(calendarErrorMessage(data, failed));
+    pendingItem = null;
+    editingDraft = false;
+    removeDraftCard();
+    addLine("alice", done);
+    if (liveVoiceActive()) setState("listening");
+    if (options.announce !== false) sayToUser(done);
+    return true;
+  } catch (error) {
+    if (liveVoiceActive()) setState("listening");
+    setState("idle", error.message || failed, true);
+    if (mode === "conversation") startConversationListening(error.message, true);
+    else if (mode === "standby") startStandbyListening(error.message, true);
+    return false;
+  }
+}
+
+async function confirmPendingCalendarCreate(options = {}) {
+  if (!pendingItem || pendingItem.name !== "calendar_create" || state === "thinking" || streamInFlight) return false;
+  unlockAudio();
+  const event = { ...pendingItem.args };
+  const when = event.allDay ? `${event.date}, all day` : `${event.date}, ${event.start} to ${event.end}`;
+  return runCalendarWrite({
+    body: { action: "create", ...event },
+    thinking: "Adding to the calendar…",
+    done: `Added "${event.title}" to your calendar for ${when}.`,
+    failed: "The event was not added.",
+    options,
+  });
+}
+
+// A delete acts on an event id, never on a title: the list for that day is fetched and
+// the matching event is found here, so the model never sees or supplies an id.
+async function resolveCalendarTarget(item) {
+  if (!item || item.lookingUp) return item;
+  item.lookingUp = true;
+  delete item.error;
+  try {
+    const res = await authenticatedFetch("/api/calendar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "list", when: item.args.date || "" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const events = Array.isArray(data.events) ? data.events : [];
+    const wanted = item.args.title.toLowerCase();
+    const matches = events.filter((event) => {
+      if (!event || !event.id) return false;
+      const title = String(event.title || "").toLowerCase();
+      return title === wanted || title.includes(wanted) || wanted.includes(title);
+    });
+    if (matches.length === 1) {
+      item.event = matches[0];
+    } else if (matches.length > 1) {
+      item.error = `More than one event matches: ${matches.map((event) => `${event.title} (${event.when})`).join("; ")}. Say which one to delete.`;
+    } else if (data.error === "calendar_not_configured") {
+      item.error = "Your calendar isn't connected on the server yet.";
+    } else {
+      item.error = `No event called "${item.args.title}" was found${item.args.date ? ` on ${item.args.date}` : " in the next seven days"}.`;
+    }
+  } catch {
+    item.error = "The calendar could not be read.";
+  }
+  item.lookingUp = false;
+  if (pendingItem === item) renderDraftCard();
+  return item;
+}
+
+async function confirmPendingCalendarDelete(options = {}) {
+  if (!pendingItem || pendingItem.name !== "calendar_delete" || state === "thinking" || streamInFlight) return false;
+  const target = pendingItem.event;
+  if (!target) {
+    setState("idle", pendingItem.error || "The event has not been matched yet.", true);
+    return false;
+  }
+  unlockAudio();
+  return runCalendarWrite({
+    body: { action: "delete", eventId: target.id, title: target.title },
+    thinking: "Deleting from the calendar…",
+    done: `Deleted "${target.title}" from your calendar.`,
+    failed: "The event was not deleted.",
+    options,
+  });
 }
 
 function confirmPendingPcAction(options = {}) {
@@ -2188,6 +2404,12 @@ function handleMessage(text, inputTiming = {}) {
     confirmPendingPcAction();
   } else if (pendingItem.name === "draft_email") {
     ask(text, inputTiming, { revisionDraft: pendingItem.args });
+  } else if (pendingItem.name === "calendar_create" && CONFIRMATION_PATTERN.test(text)) {
+    addLine("user", text);
+    confirmPendingCalendarCreate();
+  } else if (pendingItem.name === "calendar_delete" && CONFIRMATION_PATTERN.test(text)) {
+    addLine("user", text);
+    confirmPendingCalendarDelete();
   } else {
     ask(text, inputTiming);
   }
@@ -2934,6 +3156,103 @@ async function handleLiveToolCall(call) {
     }
   }
 
+  if (name === "define_word") {
+    const word = typeof args.word === "string" ? args.word.trim().slice(0, 40) : "";
+    if (!word) return { result: "empty_word: ask which single word to define." };
+    try {
+      const res = await authenticatedFetch("/api/define", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ word }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { result: "The dictionary is unavailable right now; tell the user that instead of guessing a meaning." };
+      if (!data.summary) return { result: "No definition came back; say you could not find one rather than guessing." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The dictionary lookup failed; say so rather than guessing a meaning." };
+    }
+  }
+
+  if (name === "related_words") {
+    const word = typeof args.word === "string" ? args.word.trim().slice(0, 120) : "";
+    if (!word) return { result: "empty_word: ask which word or phrase to find related words for." };
+    try {
+      const res = await authenticatedFetch("/api/related", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ word }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { result: "The related-words service is unavailable right now; tell the user that instead of inventing a list." };
+      if (!data.summary) return { result: "No related words came back; say you could not find any rather than inventing some." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The related-words lookup failed; say so rather than inventing a list." };
+    }
+  }
+
+  if (name === "wiki_lookup") {
+    const query = typeof args.query === "string" ? args.query.trim().slice(0, 120) : "";
+    if (!query) return { result: "empty_query: ask which topic or name to look up." };
+    try {
+      const res = await authenticatedFetch("/api/wiki", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return { result: "Wikipedia is unavailable right now; tell the user that instead of guessing." };
+      if (!data.summary) return { result: "No summary came back; say you could not find one rather than guessing." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The Wikipedia lookup failed; say so rather than guessing." };
+    }
+  }
+
+  if (name === "calendar_agenda") {
+    const when = typeof args.when === "string" ? args.when.trim().slice(0, 80) : "";
+    try {
+      const res = await authenticatedFetch("/api/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ when }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.error === "calendar_not_configured") {
+        return { result: "The calendar is not connected on the server; tell the user that instead of guessing at their schedule." };
+      }
+      if (!res.ok) return { result: "The calendar is unavailable right now; tell the user that instead of guessing." };
+      if (!data.summary) return { result: "Nothing came back from the calendar; say you couldn't read it rather than guessing." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The calendar lookup failed; say so rather than guessing at their schedule." };
+    }
+  }
+
+  if (name === "find_places") {
+    const query = typeof args.query === "string" ? args.query.trim().slice(0, 120) : "";
+    const location = typeof args.location === "string" ? args.location.trim().slice(0, 80) : "";
+    if (!query) return { result: "empty_query: ask what to look for, for example coffee shops." };
+    if (!location) return { result: "no_location: ask which city or town to search in, then call again with that location." };
+    try {
+      const res = await authenticatedFetch("/api/places", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, location }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.error === "places_not_configured") {
+        return { result: "Nearby place search is not connected on the server; tell the user that instead of listing businesses." };
+      }
+      if (!res.ok) return { result: "The places search is unavailable right now; tell the user that instead of listing businesses from memory." };
+      if (!data.summary) return { result: "No results came back; say you couldn't find any rather than inventing a business." };
+      return { result: data.summary };
+    } catch {
+      return { result: "The places search failed; say so rather than inventing a business." };
+    }
+  }
+
   if (name === "call_contact") {
     const contact = validateCallContact(args.contact);
     if (!contact) return { result: "invalid_contact" };
@@ -2967,6 +3286,29 @@ async function handleLiveToolCall(call) {
     editingDraft = false;
     renderDraftCard();
     return { result: "Shown to the user for confirmation. Do not say it happened." };
+  }
+
+  if (name === "calendar_create") {
+    const event = validateCalendarCreate(args);
+    if (!event) return { result: "invalid_event: ask for a title and the day, and both times if it is not all day." };
+    pendingItem = { name: "calendar_create", args: event, liveBatch: batch };
+    editingDraft = false;
+    renderDraftCard();
+    return { result: "The event is on screen for the user to confirm. Do not say it was added." };
+  }
+
+  if (name === "calendar_delete") {
+    const target = validateCalendarDelete(args);
+    if (!target) return { result: "invalid_event: ask which event to delete." };
+    const item = { name: "calendar_delete", args: target, liveBatch: batch };
+    pendingItem = item;
+    editingDraft = false;
+    renderDraftCard();
+    // Resolve the real event before the user can confirm, so a card that cannot act
+    // says so out loud instead of failing after the yes.
+    await resolveCalendarTarget(item);
+    if (!item.event) return { result: item.error || "That event was not found; ask which one they mean." };
+    return { result: `Shown to the user: delete ${item.event.title}. Wait for their answer; do not say it is deleted.` };
   }
 
   if (name === "set_timer") {
@@ -3007,6 +3349,15 @@ async function resolvePendingByVoice(decision, batch) {
     if (editingDraft) return { result: "The user is still editing the draft; wait for them to save it." };
     const sent = await sendPendingDraft({ announce: false });
     return { result: sent ? "sent" : "could not be sent" };
+  }
+  if (pendingItem.name === "calendar_create") {
+    const added = await confirmPendingCalendarCreate({ announce: false });
+    return { result: added ? "added" : "could not be added" };
+  }
+  if (pendingItem.name === "calendar_delete") {
+    if (!pendingItem.event) return { result: "The event has not been matched yet." };
+    const deleted = await confirmPendingCalendarDelete({ announce: false });
+    return { result: deleted ? "deleted" : "could not be deleted" };
   }
   if (pendingItem.name === "pc_action") {
     const needsSecondStep =

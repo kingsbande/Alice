@@ -34,6 +34,7 @@ const BASE_CAPABILITIES = [
   "draft an email for you to confirm",
   "remember facts you ask it to keep",
   "look up Bible verses by reference or by topic",
+  "look up what a word means, related words, and a Wikipedia summary",
 ];
 
 // What "what can you do?" is answered from. Only capabilities that are really
@@ -44,11 +45,20 @@ function capabilitiesBrief({
   email = false,
   calling = false,
   pc = false,
+  calendar = false,
+  calendarWrite = false,
+  places = false,
 } = {}) {
   const list = [...BASE_CAPABILITIES];
   if (search) list.push("search the web for news, prices and scores");
   if (email) list.push("send a draft email once you confirm it");
   if (calling) list.push("hand a phone call to your own phone");
+  if (calendar) {
+    list.push(calendarWrite
+      ? "read your Google Calendar, and add or delete an event once you confirm it"
+      : "read your Google Calendar to tell you what is on a day (read-only: it cannot add or delete events)");
+  }
+  if (places) list.push("find nearby businesses and their addresses on Google Maps");
   if (pc) {
     list.push(
       "open and close apps, folders and sites on your PC, " +

@@ -3,6 +3,12 @@
   "functions": {
     "api/speak.js": {
       "maxDuration": 15
+    },
+    "api/places.js": {
+      "maxDuration": 60
+    },
+    "api/calendar.js": {
+      "maxDuration": 30
     }
   },
   "headers": [

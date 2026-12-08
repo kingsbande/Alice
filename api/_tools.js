@@ -13,6 +13,14 @@
 //
 // Nothing here trusts the model: every proposal goes through that tool's validate().
 
+const {
+  canWriteCalendar,
+  describeCreate,
+  describeDelete,
+  validateCreateEvent,
+  validateDeleteEvent,
+} = require("./_calendar.js");
+
 const OFFLINE_MESSAGE = "SPECTRA's reply needs a server connection just now.";
 
 function sanitizeKeyList(list) {
@@ -627,6 +635,64 @@ const TOOLS = [
   },
 ];
 
+// Calendar writes are client tools like email: the model proposes, the browser shows
+// a card, and only a confirmed card reaches /api/calendar. They are never offered when
+// the deployment only has an API key, because an API key cannot write.
+TOOLS.push(
+  {
+    name: "calendar_create",
+    mode: "client",
+    confirm: true,
+    prompt:
+      "To add an event to the user's Google Calendar, call calendar_create with a title, the date as YYYY-MM-DD, " +
+      "and times as HH:MM on a 24-hour clock. Leave both times out for an all-day event. You cannot add it yourself; " +
+      "the user must confirm the card first.",
+    when: ({ message }) =>
+      /\b(?:add|create|schedule|book|put|set\s+up|new|remind)\b/i.test(message) &&
+      /\b(?:calendar|appointment|meeting|event)\b/i.test(message),
+    description: "Propose one new Google Calendar event. The user must confirm it before it is created.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The event title, for example Dentist." },
+        date: { type: "string", description: "The day of the event, as YYYY-MM-DD." },
+        start: { type: "string", description: "Start time as HH:MM, for example 14:00. Omit both times for an all-day event." },
+        end: { type: "string", description: "End time as HH:MM. One hour after the start when omitted." },
+        location: { type: "string", description: "Where it happens, optional." },
+        description: { type: "string", description: "A short note for the event, optional." },
+      },
+      required: ["title", "date"],
+      additionalProperties: false,
+    },
+    validate: (value) => validateCreateEvent(value),
+    describe: (event) => describeCreate(event),
+  },
+  {
+    name: "calendar_delete",
+    mode: "client",
+    confirm: true,
+    prompt:
+      "To cancel or delete an event on the user's Google Calendar, call calendar_delete with the event title exactly " +
+      "as it appeared in the agenda, and the date as YYYY-MM-DD when it is known. You cannot delete it yourself; " +
+      "the user must confirm the card first.",
+    when: ({ message }) =>
+      /\b(?:cancel|delete|remove)\b/i.test(message) &&
+      /\b(?:calendar|appointment|meeting|event|agenda)\b/i.test(message),
+    description: "Propose deleting one Google Calendar event by title. The user must confirm it before it is deleted.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "The event title exactly as it appeared, for example Dentist." },
+        date: { type: "string", description: "The day it is on, as YYYY-MM-DD, when known." },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+    validate: (value) => validateDeleteEvent(value),
+    describe: (event) => describeDelete(event),
+  },
+);
+
 const TOOLS_BY_NAME = new Map(TOOLS.map((tool) => [tool.name, tool]));
 
 /**
@@ -637,6 +703,8 @@ function selectTools({ message, hasPcCapabilities, capabilities }) {
   const context = { message, capabilities };
   return TOOLS.filter((tool) => {
     if (tool.needsPc && !hasPcCapabilities) return false;
+    // A calendar API key cannot write, so the write tools are never offered then.
+    if ((tool.name === "calendar_create" || tool.name === "calendar_delete") && !canWriteCalendar()) return false;
     if (tool.name === "pc_action" && !capabilities.controls.length &&
         !capabilities.apps.length && !capabilities.folders.length && !capabilities.sites.length) {
       return false;
