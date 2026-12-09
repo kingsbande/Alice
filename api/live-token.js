@@ -10,11 +10,11 @@
 // Everything that must not be left to the browser is decided in this file: the
 // model, the voice, the system instruction, which tools exist, and whether
 // Google Search grounding is on. The token cannot be widened later.
-const { checkAccess } = require("./_auth.js");
-const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("./_persona.js");
-const { PC_ACTIONS, TOOLS_BY_NAME } = require("./_tools.js");
-const { canWriteCalendar, isCalendarConfigured } = require("./_calendar.js");
-const { isPlacesConfigured } = require("./_places.js");
+const { checkAccess } = require("../lib/auth.js");
+const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("../lib/persona.js");
+const { PC_ACTIONS, TOOLS_BY_NAME } = require("../lib/tools.js");
+const { canWriteCalendar, isCalendarConfigured } = require("../lib/calendar.js");
+const { isPlacesConfigured } = require("../lib/places.js");
 const {
   buildFactsBlock,
   getFacts,
@@ -22,7 +22,7 @@ const {
   isMemoryConfigured,
   isValidDeviceId,
   sanitizeFactText,
-} = require("./_memory.js");
+} = require("../lib/memory.js");
 
 // v1beta is required: ephemeral tokens do not exist in v1.
 const AUTH_TOKENS_URL = "https://generativelanguage.googleapis.com/v1beta/auth_tokens";

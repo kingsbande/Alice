@@ -8,8 +8,8 @@ const {
   normalizeText,
   parseReference,
   summarizeBibleForTool,
-} = require("./_bible.js");
-const bible = require("./bible.js");
+} = require("../lib/bible.js");
+const bible = require("../api/bible.js");
 
 test("provider markup never reaches the spoken text", () => {
   // A removed tag must not split the word it wrapped, nor leave a space before

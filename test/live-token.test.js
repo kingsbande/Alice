@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const liveToken = require("./live-token.js");
+const liveToken = require("../api/live-token.js");
 
 test("Live setup pins English, includes saved memory, and supports detailed replies", () => {
   const setup = liveToken.buildSetup({

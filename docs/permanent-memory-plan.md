@@ -33,7 +33,7 @@ and a bill.
 ## Non-goals
 
 - Multi-user accounts / real identity. Alice has one shared `ALICE_ACCESS_CODE`
-  (`api/_auth.js`); memory is scoped to a **device id**, not a login.
+  (`lib/auth.js`); memory is scoped to a **device id**, not a login.
 - Semantic/vector recall. With ≤ 40 facts, a plain list in the prompt beats
   embeddings on cost, latency and debuggability.
 - Remembering email bodies, tokens, or anything from the PC helper. Memory is
@@ -75,7 +75,7 @@ history ──────────────────────►  a
 - Keys:
   - `alice:v1:{deviceId}:facts` — JSON array of facts
   - `alice:v1:{deviceId}:transcript` — JSON array of `{role, content, at}`
-- `api/_memory.js` is the only file that knows about Redis:
+- `lib/memory.js` is the only file that knows about Redis:
   `getFacts`, `addFact`, `deleteFact`, `clearFacts`, `getTranscript`,
   `saveTranscript`, and `isAvailable()`. Everything else calls that.
 
@@ -133,7 +133,7 @@ Facts are injected, not paraphrased:
 
 | File | Change |
 | --- | --- |
-| `api/_memory.js` | **new** — Redis wrapper + limits + sanitising, `isAvailable()` |
+| `lib/memory.js` | **new** — Redis wrapper + limits + sanitising, `isAvailable()` |
 | `api/memory.js` | **new** — `GET` (facts + transcript), `POST` (fact), `DELETE` (fact id / `?all=1`), `PUT` (transcript); all behind `checkAccess` |
 | `api/chat.js` | `buildSystemPrompt(userName, includePcAction, facts)` appends the facts block; handler reads facts (single Redis `GET`, ~15 ms, `Promise.all` with the search decision); empty-search/fact read failure never blocks a reply |
 | `app.js` | `deviceId` helper; hydrate transcript + facts after the access gate resolves, re-render lines without animating; debounced `PUT` transcript after each turn; "remember/forget" handling in `handleMessage`; `new-chat` clears transcript only; optional extraction every 4th turn |

@@ -1,5 +1,5 @@
 const nodemailer = require("nodemailer");
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 
 const dailySendCounts = new Map();
 const MAX_RECIPIENT_LENGTH = 120;

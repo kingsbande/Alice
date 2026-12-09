@@ -1,4 +1,4 @@
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 
 const TTS_TIMEOUT_MS = 12000;
 const DEFAULT_DAILY_CHARACTER_LIMIT = 20000;

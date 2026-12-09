@@ -9,8 +9,8 @@ process.env.PHONE_CONTACTS_JSON = JSON.stringify({
   "bad 555 name": "+265999888777",
 });
 
-const { selectTools, validateCallContact } = require("./_tools.js");
-const handler = require("./call-contact.js");
+const { selectTools, validateCallContact } = require("../lib/tools.js");
+const handler = require("../api/call-contact.js");
 
 function call(body, headers = { "x-alice-key": "test-code" }) {
   return new Promise((resolve) => {

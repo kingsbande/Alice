@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { summarizeForTool, buildWebResultsMessage } = require("./_search.js");
+const { summarizeForTool, buildWebResultsMessage } = require("../lib/search.js");
 
 test("an empty search formats as nothing so the caller can say it is unsure", () => {
   assert.equal(summarizeForTool({ answer: "", results: [] }), "");

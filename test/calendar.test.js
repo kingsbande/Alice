@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const calendar = require("./_calendar.js");
+const calendar = require("../lib/calendar.js");
 const {
   buildCalendarMessage,
   buildCalendarSetupMessage,
@@ -21,8 +21,8 @@ const {
   validateDeleteEvent,
   zonedDateTime,
 } = calendar;
-const calendarRoute = require("./calendar.js");
-const { selectTools } = require("./_tools.js");
+const calendarRoute = require("../api/calendar.js");
+const { selectTools } = require("../lib/tools.js");
 
 const ZONE = "Africa/Blantyre";
 const NOON_MONDAY = new Date("2026-12-07T10:00:00Z"); // 12:00 Monday in Blantyre
@@ -401,7 +401,7 @@ test("both new routes finish well inside the function limit vercel.json sets", (
   // Calendar: one token exchange plus one calendar call, each capped at TIMEOUT_MS.
   assert.ok(limitMs("api/calendar.js") >= 2 * calendar.TIMEOUT_MS + 5000);
   // Places: one synchronous actor run, capped at the request's own timeout.
-  const places = require("./_places.js");
+  const places = require("../lib/places.js");
   assert.ok(limitMs("api/places.js") >= places.TIMEOUT_MS + 5000);
   // The actor's own timeout has to be shorter than the request's.
   assert.ok(places.ACTOR_TIMEOUT_SECONDS * 1000 < places.TIMEOUT_MS);

@@ -9,7 +9,7 @@
 // Every request needs the access code and the browser's device id. Memory is
 // scoped to that pair; there are no accounts.
 
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 const {
   addFact,
   clearFacts,
@@ -19,7 +19,7 @@ const {
   isValidDeviceId,
   sanitizeFactText,
   saveTranscript,
-} = require("./_memory.js");
+} = require("../lib/memory.js");
 
 function parseBody(req) {
   const body = req.body;

@@ -1,12 +1,12 @@
 // Bible look-up for the live voice tool. The chat pipeline builds its verse block
 // server-side, but a live session has no such pipeline, so the model calls this
 // instead and gets the exact text back to read aloud.
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 const {
   detectBibleRequest,
   lookUpBible,
   summarizeBibleForTool,
-} = require("./_bible.js");
+} = require("../lib/bible.js");
 
 const INPUT_LIMIT = 120;
 

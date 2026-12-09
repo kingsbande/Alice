@@ -4,7 +4,7 @@
 // A run costs money per place, so the shared module caps the result count, cleans
 // the query, and answers a repeat of the same search from a short-lived memory.
 // The response is still no-store: the browser must not keep a stale listing.
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 const {
   buildPlacesLocationMessage,
   buildPlacesMessage,
@@ -13,7 +13,7 @@ const {
   readRequest,
   searchPlaces,
   summarizePlacesForTool,
-} = require("./_places.js");
+} = require("../lib/places.js");
 
 module.exports = async (req, res) => {
   const access = checkAccess(req);

@@ -1,7 +1,7 @@
 // Search for the live voice tool. Same providers, cache and wording rules as the
 // chat pipeline, so a question asked out loud costs one search, not a second stack.
-const { checkAccess } = require("./_auth.js");
-const { searchWeb, summarizeForTool } = require("./_search.js");
+const { checkAccess } = require("../lib/auth.js");
+const { searchWeb, summarizeForTool } = require("../lib/search.js");
 
 const QUERY_LIMIT = 300;
 const MAX_RESULTS = 3;

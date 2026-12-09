@@ -3,7 +3,7 @@
 // Reads are free to repeat; writes only ever happen because a card was confirmed in
 // the browser, and the browser is the only caller that sends `create` or `delete`.
 // Every response is no-store: a schedule fetched a minute ago is not the current one.
-const { checkAccess } = require("./_auth.js");
+const { checkAccess } = require("../lib/auth.js");
 const {
   buildCalendarMessage,
   buildCalendarSetupMessage,
@@ -18,7 +18,7 @@ const {
   summarizeAgendaForTool,
   validateCreateEvent,
   validateDeleteEvent,
-} = require("./_calendar.js");
+} = require("../lib/calendar.js");
 
 // The action comes from the body only; anything unrecognised is a list, because a
 // read is the harmless default.

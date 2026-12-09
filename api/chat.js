@@ -1,20 +1,20 @@
 // SPECTRA proxy: tries each configured free provider in order, falls back on error or rate limit.
 // Keys live in environment variables, never in the browser.
-const { checkAccess } = require("./_auth.js");
-const { buildFactsBlock, getFacts, isValidDeviceId } = require("./_memory.js");
+const { checkAccess } = require("../lib/auth.js");
+const { buildFactsBlock, getFacts, isValidDeviceId } = require("../lib/memory.js");
 const {
   CACHE_TTL_MS,
   CACHE_MAX_ENTRIES,
   searchWeb,
   buildWebResultsMessage,
-} = require("./_search.js");
-const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("./_persona.js");
-const { buildBibleMessage, detectBibleRequest, lookUpBible } = require("./_bible.js");
+} = require("../lib/search.js");
+const { SPECTRA_PERSONA, capabilitiesBrief, sanitizeUserName } = require("../lib/persona.js");
+const { buildBibleMessage, detectBibleRequest, lookUpBible } = require("../lib/bible.js");
 const {
   buildStudyMessage,
   detectStudyRequest,
   lookUpStudy,
-} = require("./_study.js");
+} = require("../lib/study.js");
 const {
   buildCalendarMessage,
   buildCalendarSetupMessage,
@@ -24,7 +24,7 @@ const {
   detectCalendarWriteRequest,
   isCalendarConfigured,
   listEvents,
-} = require("./_calendar.js");
+} = require("../lib/calendar.js");
 const {
   buildPlacesLocationMessage,
   buildPlacesMessage,
@@ -32,14 +32,14 @@ const {
   detectPlacesRequest,
   isPlacesConfigured,
   searchPlaces,
-} = require("./_places.js");
+} = require("../lib/places.js");
 const {
   TOOLS_BY_NAME,
   sanitizePcCapabilities,
   selectTools,
   toolPrompts,
   toolSchemas,
-} = require("./_tools.js");
+} = require("../lib/tools.js");
 
 const SEARCH_TERMS = [
   "latest",

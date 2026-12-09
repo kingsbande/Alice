@@ -4,7 +4,7 @@ const {
   selectTools,
   toolSchemas,
   validatePcAction,
-} = require("./_tools.js");
+} = require("../lib/tools.js");
 
 const capabilities = { apps: [], folders: [], sites: [], controls: ["open_url"] };
 

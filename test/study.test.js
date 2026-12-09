@@ -9,11 +9,9 @@ const {
   summarizeDefinitionForTool,
   summarizeRelatedForTool,
   summarizeWikiForTool,
-} = require("./_study.js");
-const { detectBibleRequest } = require("./_bible.js");
-const define = require("./define.js");
-const related = require("./related.js");
-const wiki = require("./wiki.js");
+} = require("../lib/study.js");
+const { detectBibleRequest } = require("../lib/bible.js");
+const { define, related, wiki } = require("../lib/look.js");
 
 test("definition requests are recognised, and pronouns are left alone", () => {
   assert.deepEqual(detectStudyRequest("what does grace mean?"), { kind: "definition", word: "grace" });

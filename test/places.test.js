@@ -10,8 +10,8 @@ const {
   parsePlaceQuery,
   searchPlaces,
   summarizePlacesForTool,
-} = require("./_places.js");
-const placesRoute = require("./places.js");
+} = require("../lib/places.js");
+const placesRoute = require("../api/places.js");
 
 test("a search phrase is split into what to look for and where", () => {
   assert.deepEqual(parsePlaceQuery("find me coffee shops near me in Blantyre"), {

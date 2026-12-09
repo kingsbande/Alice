@@ -3,8 +3,8 @@
 // on the server, so the model never sees one and cannot invent one.
 //
 // This never dials: the browser hands the number to the phone via a `tel:` link.
-const { checkAccess } = require("./_auth.js");
-const { validateCallContact } = require("./_tools.js");
+const { checkAccess } = require("../lib/auth.js");
+const { validateCallContact } = require("../lib/tools.js");
 
 const NUMBER_PATTERN = /^\+?[0-9][0-9 ()\-.]{5,19}$/;
 

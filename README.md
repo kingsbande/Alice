@@ -5,18 +5,18 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
 ## Files
 - `index.html`: the whole UI. Tap the orb to talk, or type.
 - `api/chat.js`: Vercel serverless function. Tries Gemini, then Groq, then OpenRouter.
-- `api/_persona.js`: the one persona prompt, the user-name rule, and the capability list that "what can you do?" is answered from.
-- `api/_bible.js` + `api/bible.js`: scripture lookup by reference or topic, and the endpoint the live voice tool calls.
-- `api/_study.js` + `api/define.js`, `api/related.js`, `api/wiki.js`: key-less word study — a dictionary definition, related words from Datamuse, and a Wikipedia summary.
-- `api/_calendar.js` + `api/calendar.js`: the Google Calendar agenda, plus adding and deleting events the user confirms.
+- `lib/persona.js`: the one persona prompt, the user-name rule, and the capability list that "what can you do?" is answered from.
+- `lib/bible.js` + `api/bible.js`: scripture lookup by reference or topic, and the endpoint the live voice tool calls.
+- `lib/study.js` + `api/look.js`: key-less word study — a dictionary definition, related words from Datamuse, and a Wikipedia summary. One function serves all three through `?action=define`, `?action=related` or `?action=wiki`.
+- `lib/calendar.js` + `api/calendar.js`: the Google Calendar agenda, plus adding and deleting events the user confirms.
 - `scripts/google-calendar-token.js`: one-time helper that turns a Google consent into `GOOGLE_CALENDAR_REFRESH_TOKEN`.
-- `api/_places.js` + `api/places.js`: nearby businesses from the Apify Google Maps Scraper, and the endpoint the live voice tool calls.
-- `api/_tools.js`: the tool registry — every tool, its schema, validation and wording in one place.
+- `lib/places.js` + `api/places.js`: nearby businesses from the Apify Google Maps Scraper, and the endpoint the live voice tool calls.
+- `lib/tools.js`: the tool registry — every tool, its schema, validation and wording in one place.
 - `api/live-token.js`: mints a short-lived Live API token and locks the session's model, voice, instruction and tools on the server.
 - `live.js` + `live-protocol.js` + `live-worklet.js`: the Live voice client — socket, 16 kHz microphone capture, 24 kHz playback, barge-in, and tool confirmation.
 - `api/speak.js`: protected Fish Audio text-to-speech proxy with built-in voice fallback in the browser.
 - `api/send-email.js`: sends a confirmed draft to a contact using Gmail SMTP.
-- `api/memory.js` + `api/_memory.js`: durable conversation and remembered facts, stored in Upstash Redis.
+- `api/memory.js` + `lib/memory.js`: durable conversation and remembered facts, stored in Upstash Redis.
 - `pc-agent/`: optional Windows-only local helper for confirmed PC actions. It is excluded from Vercel deployments.
 
 ## Run it
@@ -68,7 +68,7 @@ SPECTRA can hand a call to your phone, never make one itself. Ask it to "call Mr
 Numbers live in `PHONE_CONTACTS_JSON` on the server and are handed to the browser only after you agree to the card, so the model never sees a number and cannot invent one. Names are matched ignoring case and extra spacing; a contact without a dialable number is never offered. On a desktop without a dialer nothing may happen when the card is confirmed — the number stays on the card so you can dial it yourself, and **Cancel** always just discards the card.
 
 ## Tools
-Every tool SPECTRA can use is declared in one file, [api/_tools.js](./api/_tools.js): its JSON schema, when it is offered, how a proposal is validated, and what SPECTRA says about it. Adding a tool is one entry there plus, for a browser tool, one card in `app.js`.
+Every tool SPECTRA can use is declared in one file, [lib/tools.js](./lib/tools.js): its JSON schema, when it is offered, how a proposal is validated, and what SPECTRA says about it. Adding a tool is one entry there plus, for a browser tool, one card in `app.js`.
 
 Two kinds:
 
@@ -91,14 +91,14 @@ Chrome's Local Network Access permission is rolling out from Chrome 142. Because
 ## Bible verses
 SPECTRA looks scripture up; it never recites it from memory. Ask for a reference — "read John 3:16", "Psalm 23", "Romans 8:28-30", "1 Corinthians 13:4-7" — and the passage is fetched server-side and quoted exactly. Ask for a topic — "what does the bible say about anxiety", "find a verse about hope" — and the top matching verses come back with their references.
 
-Two free, key-less providers do the work in [api/_bible.js](./api/_bible.js): [bible-api.com](https://bible-api.com/) for passage text and [bolls.life](https://bolls.life/api/docs) for keyword search, both in the **World English Bible**, which is public domain, so the text is safe to read aloud and store. Every call has a six-second timeout, results are cached for five minutes, and failure is honest: if a provider is down or has nothing, SPECTRA says it could not retrieve the passage instead of filling the gap from memory. A verse reference is parsed and range-checked before it reaches the network, so a chapter or verse that cannot exist is refused rather than sent upstream; ordinary prose such as "I got the job 2 days ago" is never mistaken for scripture.
+Two free, key-less providers do the work in [lib/bible.js](./lib/bible.js): [bible-api.com](https://bible-api.com/) for passage text and [bolls.life](https://bolls.life/api/docs) for keyword search, both in the **World English Bible**, which is public domain, so the text is safe to read aloud and store. Every call has a six-second timeout, results are cached for five minutes, and failure is honest: if a provider is down or has nothing, SPECTRA says it could not retrieve the passage instead of filling the gap from memory. A verse reference is parsed and range-checked before it reaches the network, so a chapter or verse that cannot exist is refused rather than sent upstream; ordinary prose such as "I got the job 2 days ago" is never mistaken for scripture.
 
 Live voice uses the same provider through the `bible_verse` tool, which returns the text to be read out; the model is told never to quote from memory and never to invent a reference. Neither provider promises uptime, so neither is a hard dependency: a reply is still produced when they fail, just without the quote.
 
 ## Word study
 SPECTRA can explain a word and find others like it, without a key or an account. Ask "what does grace mean", "what does selah mean in the psalms", "synonyms for mercy" or "words related to hope" and the answer is built from a provider rather than the model's memory.
 
-Three key-less services do the work in [api/_study.js](./api/_study.js): [dictionaryapi.dev](https://dictionaryapi.dev/) for definitions, parts of speech and examples; [Datamuse](https://www.datamuse.com/api/) for synonyms, antonyms and words with a similar meaning; and the [Wikipedia REST API](https://en.wikipedia.org/api/rest_v1/) for a short background summary. Each sits behind its own route — `/api/define`, `/api/related` and `/api/wiki` — so it can be called directly, and each returns a `summary` field that the live voice tool speaks from.
+Three key-less services do the work in [lib/study.js](./lib/study.js): [dictionaryapi.dev](https://dictionaryapi.dev/) for definitions, parts of speech and examples; [Datamuse](https://www.datamuse.com/api/) for synonyms, antonyms and words with a similar meaning; and the [Wikipedia REST API](https://en.wikipedia.org/api/rest_v1/) for a short background summary. One route serves all three — `/api/look?action=define`, `?action=related` and `?action=wiki` — and each returns a `summary` field that the live voice tool speaks from. Rewrites in `vercel.json` keep the old `/api/define`, `/api/related` and `/api/wiki` paths working.
 
 Every route is protected by the access code, answers only `POST`, and sends `Cache-Control: no-store`: a definition can be corrected upstream, and a stale one served from a cache would be presented as fresh. The service worker never touches `/api/` at all, so these calls are uncached in the browser too.
 
@@ -109,7 +109,7 @@ A question can be both a verse and a word. "What does propitiation mean in Roman
 Live voice uses the same providers through `define_word`, `related_words` and `wiki_lookup`, declared in [api/live-token.js](./api/live-token.js) and answered in `app.js`.
 
 ## Calendar
-Ask "what is on my calendar today", "am I free on Friday" or "do I have any meetings this week" and SPECTRA reads the agenda from [api/_calendar.js](./api/_calendar.js) and reads it back to you. Say "add lunch with Sam on Thursday at 1pm" or "cancel my dentist appointment" and it proposes the change on a card first; nothing is written until you press **Add event** or **Delete event**, or answer yes out loud in live voice. Moving an event is not supported, and SPECTRA says so rather than pretending.
+Ask "what is on my calendar today", "am I free on Friday" or "do I have any meetings this week" and SPECTRA reads the agenda from [lib/calendar.js](./lib/calendar.js) and reads it back to you. Say "add lunch with Sam on Thursday at 1pm" or "cancel my dentist appointment" and it proposes the change on a card first; nothing is written until you press **Add event** or **Delete event**, or answer yes out loud in live voice. Moving an event is not supported, and SPECTRA says so rather than pretending.
 
 A private calendar needs a one-time OAuth consent, and writing needs it too: an API key can never create or delete. Run the helper once:
 
@@ -119,14 +119,14 @@ node scripts/google-calendar-token.js --write
 
 It reads `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` from your environment or asks for them, opens the Google consent page for the scope `https://www.googleapis.com/auth/calendar`, catches the redirect on `http://127.0.0.1:53682`, and saves the refresh token into `.env` (which is git-ignored). Create the client in Google Cloud as a **Desktop app** type, with the Google Calendar API enabled; loopback redirects are allowed for that type without registering the exact URI. If Google issues no refresh token, revoke the app at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) and run it again.
 
-`api/_calendar.js` exchanges the refresh token for a short-lived access token and reuses it until a minute before it expires. `GOOGLE_CALENDAR_API_KEY` remains a read-only fallback for a calendar that is public on the web, and when only a key is configured the write tools are not offered at all. `GOOGLE_CALENDAR_ID` picks the calendar (default `primary`) and `GOOGLE_CALENDAR_TIME_ZONE` sets the zone a day is measured in (default `Africa/Blantyre`).
+`lib/calendar.js` exchanges the refresh token for a short-lived access token and reuses it until a minute before it expires. `GOOGLE_CALENDAR_API_KEY` remains a read-only fallback for a calendar that is public on the web, and when only a key is configured the write tools are not offered at all. `GOOGLE_CALENDAR_ID` picks the calendar (default `primary`) and `GOOGLE_CALENDAR_TIME_ZONE` sets the zone a day is measured in (default `Africa/Blantyre`).
 
 A new event is checked field by field before it is written: the title, a real `YYYY-MM-DD` date, and either both times as `HH:MM` or neither (all day). A start with no end gets one hour, and an end that is not after the start is refused. The wall-clock time is written in the calendar's zone, so a misunderstanding about UTC cannot move an appointment. A delete acts on a real event id: the browser fetches that day's agenda, finds the single matching title, and only then enables the button — the id never travels through the model, and an ambiguous match is refused rather than guessed.
 
 Day phrases are resolved on the server: "today", "tomorrow", "next Tuesday", "in 3 days", "this week", "this weekend", "12 December" and an ISO date all become a bounded start and end, and a written date that has already passed rolls to next year. A schedule question with no day in it ("what is my next appointment?") reads the coming week. The route is `/api/calendar`, answers only `POST`, needs the access code, and sends `Cache-Control: no-store` — a schedule from a minute ago is not the current one. Its body carries an `action`: `list` (the default), `create` or `delete`.
 
 ## Nearby places
-Ask "find coffee shops near me in Blantyre" or "where can I buy hardware nearby" and SPECTRA runs the [Apify Google Maps Scraper](https://apify.com/compass/crawler-google-places) through [api/_places.js](./api/_places.js), then reads back the names, addresses, ratings and phone numbers it returned.
+Ask "find coffee shops near me in Blantyre" or "where can I buy hardware nearby" and SPECTRA runs the [Apify Google Maps Scraper](https://apify.com/compass/crawler-google-places) through [lib/places.js](./lib/places.js), then reads back the names, addresses, ratings and phone numbers it returned.
 
 A run costs money per place, which shapes the module: at most ten places per search (five by default), a cleaned one-line search string, and a ten-minute in-memory cache so repeating the same question does not buy the same data twice. The actor is called synchronously, so there is no run to poll, and the request gives up after fifty seconds rather than hanging. `PLACES_DEFAULT_LOCATION` lets "near me" mean your town without saying it; with no location at all, SPECTRA asks which town rather than guessing an address. The route is `/api/places`, answers only `POST`, needs the access code, and sends `Cache-Control: no-store`.
 
@@ -136,7 +136,7 @@ Nothing is trusted to the model: the events and the listings are quoted into the
 The Apify actor runs synchronously, so `api/places.js` needs longer than Vercel's 10-second default: [vercel.json](./vercel.json) sets `maxDuration` to 60 for it and 30 for `api/calendar.js` (a token exchange plus a calendar call). The internal timeouts sit inside those with room to answer: the actor is asked to finish in 40s and the request is abandoned at 50s; each Google call gives up at 8s. A test asserts both routes stay inside their configured limit.
 
 ## What SPECTRA can do
-Ask "what can you do?" and SPECTRA answers from a capability list it is actually held to, not from the model's imagination. That list is built in [api/_persona.js](./api/_persona.js) by `capabilitiesBrief()`, which is appended to both the typed and the live system prompt: the base abilities (conversation, weather, arithmetic, unit conversion, timers, email drafts, memory, Bible verses and word study) are always named, while web search, sending email, calling and PC control appear only when this deployment has them configured. The prompt then forbids claiming anything that is not on the list, so the spoken offer cannot promise an action the code will refuse. Adding a capability means adding it to that list as well as to the tool registry, or SPECTRA simply won't mention it.
+Ask "what can you do?" and SPECTRA answers from a capability list it is actually held to, not from the model's imagination. That list is built in [lib/persona.js](./lib/persona.js) by `capabilitiesBrief()`, which is appended to both the typed and the live system prompt: the base abilities (conversation, weather, arithmetic, unit conversion, timers, email drafts, memory, Bible verses and word study) are always named, while web search, sending email, calling and PC control appear only when this deployment has them configured. The prompt then forbids claiming anything that is not on the list, so the spoken offer cannot promise an action the code will refuse. Adding a capability means adding it to that list as well as to the tool registry, or SPECTRA simply won't mention it.
 
 ## Personality and settings
 SPECTRA uses a calm, capable, quietly witty butler-like style: concise spoken replies, honest uncertainty, and rare dry humor. Open **Settings** to choose what SPECTRA calls you, and choose **Auto (Fish Audio, then built-in)** or **Built-in only** for speech. These preferences are stored in this browser's local storage. The browser voice picker selects the voice used by the built-in engine and for Fish Audio fallback.
@@ -241,7 +241,7 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 1. Ask "read John 3:16"; the quoted text must match the World English Bible and the reference must be named.
 2. Ask "find me a verse about anxiety"; the reply should quote one or two returned verses with their references and invent nothing.
 3. Ask for something impossible, such as "John 999:1"; the request is refused rather than sent upstream, and SPECTRA says it could not retrieve it.
-4. Stop the network or use an unknown hostname in `api/_bible.js`, then ask again; the reply must say the passage could not be retrieved, never a verse from memory.
+4. Stop the network or use an unknown hostname in `lib/bible.js`, then ask again; the reply must say the passage could not be retrieved, never a verse from memory.
 5. In live voice, say "read Psalm 23"; the session should call `bible_verse` and read the returned text.
 
 ### Word study

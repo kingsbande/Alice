@@ -1,8 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { SPECTRA_PERSONA, capabilitiesBrief } = require("./_persona.js");
-const liveToken = require("./live-token.js");
+const { SPECTRA_PERSONA, capabilitiesBrief } = require("../lib/persona.js");
+const liveToken = require("../api/live-token.js");
 
 test("the persona is SPECTRA and keeps the old names out of its mouth", () => {
   assert.match(SPECTRA_PERSONA, /You are SPECTRA/);

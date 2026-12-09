@@ -9,8 +9,16 @@
     },
     "api/calendar.js": {
       "maxDuration": 30
+    },
+    "api/look.js": {
+      "maxDuration": 30
     }
   },
+  "rewrites": [
+    { "source": "/api/define", "destination": "/api/look?action=define" },
+    { "source": "/api/related", "destination": "/api/look?action=related" },
+    { "source": "/api/wiki", "destination": "/api/look?action=wiki" }
+  ],
   "headers": [
     {
       "source": "/sw.js",

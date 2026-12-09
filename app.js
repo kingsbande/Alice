@@ -72,7 +72,7 @@ const PC_TEXT_ACTIONS = ["type_text", "clipboard_copy"];
 const PC_URL_ACTIONS = ["open_url"];
 const PC_TEXT_LIMIT = 500;
 const PC_URL_LIMIT = 2048;
-// Kept in step with api/_tools.js and pc-agent/server.js.
+// Kept in step with lib/tools.js and pc-agent/server.js.
 const PC_ACTIONS = [
   "open_app", "open_folder", "open_site", "open_url", "close_app", "volume_up", "volume_down", "mute",
   "media_play_pause", "media_next", "media_previous", "brightness_up", "brightness_down",
@@ -3160,7 +3160,7 @@ async function handleLiveToolCall(call) {
     const word = typeof args.word === "string" ? args.word.trim().slice(0, 40) : "";
     if (!word) return { result: "empty_word: ask which single word to define." };
     try {
-      const res = await authenticatedFetch("/api/define", {
+      const res = await authenticatedFetch("/api/look?action=define", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ word }),
@@ -3178,7 +3178,7 @@ async function handleLiveToolCall(call) {
     const word = typeof args.word === "string" ? args.word.trim().slice(0, 120) : "";
     if (!word) return { result: "empty_word: ask which word or phrase to find related words for." };
     try {
-      const res = await authenticatedFetch("/api/related", {
+      const res = await authenticatedFetch("/api/look?action=related", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ word }),
@@ -3196,7 +3196,7 @@ async function handleLiveToolCall(call) {
     const query = typeof args.query === "string" ? args.query.trim().slice(0, 120) : "";
     if (!query) return { result: "empty_query: ask which topic or name to look up." };
     try {
-      const res = await authenticatedFetch("/api/wiki", {
+      const res = await authenticatedFetch("/api/look?action=wiki", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query }),
