@@ -73,8 +73,12 @@ history ──────────────────────►  a
   the two "best-effort" daily caps in [api/speak.js](../api/speak.js#L15) and
   [api/send-email.js](../api/send-email.js#L32) later for free.
 - Keys:
-  - `alice:v1:{deviceId}:facts` — JSON array of facts
-  - `alice:v1:{deviceId}:transcript` — JSON array of `{role, content, at}`
+  - `alice:v1:{scope}:facts` — Redis set of facts, one JSON object per member
+  - `alice:v1:{scope}:migrated:{deviceId}` — `1` once a device's old facts joined the shared bucket
+  - `alice:v1:{deviceId}:transcript` — JSON array of `{role, content, at}` (always per device)
+- Scope: `SPECTRA_MEMORY_ID` when that variable is set (facts shared by every
+  device), otherwise the device id (facts per browser, the original behaviour).
+  Chosen in `resolveScope()` on the server; the client never sends it.
 - `lib/memory.js` is the only file that knows about Redis:
   `getFacts`, `addFact`, `deleteFact`, `clearFacts`, `getTranscript`,
   `saveTranscript`, and `isAvailable()`. Everything else calls that.

@@ -667,7 +667,8 @@ const TRANSCRIPT_LIMIT = 60;
 const FACT_LIMIT = 40;
 const memoryList = $("#memory-list"), memoryStatus = $("#memory-status");
 const memoryClear = $("#memory-clear"), memoryForm = $("#memory-form"), memoryInput = $("#memory-input");
-const memory = { available: null, facts: [] };
+const memoryNote = $("#memory-note");
+const memory = { available: null, shared: false, facts: [] };
 let memorySaveTimer = null, memoryLoaded = false, memoryLoadPromise = null;
 
 function readLocalJson(key) {
@@ -758,10 +759,12 @@ function loadMemory() {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.available === true) {
         memory.available = true;
+        memory.shared = data.shared === true;
         memory.facts = Array.isArray(data.facts) ? data.facts : [];
         hydrateTranscript(data.transcript);
       } else {
         memory.available = res.ok && data.available === false ? false : null;
+        memory.shared = false;
         memory.facts = readLocalJson("aliceFactsLocal");
         hydrateTranscript(readLocalJson("aliceTranscriptLocal"));
       }
@@ -856,11 +859,18 @@ async function forgetAllFacts() {
 function renderMemoryPanel() {
   if (!memoryList || !memoryStatus) return;
   memoryStatus.textContent = memory.available === true
-    ? "Saved on the server for this browser."
+    ? memory.shared
+      ? "Saved on the server for all your devices."
+      : "Saved on the server for this browser."
     : memory.available === false
       ? "Saved in this browser only."
       : "Connecting…";
   memoryStatus.classList.toggle("local-only", memory.available === false);
+  if (memoryNote) {
+    memoryNote.textContent = memory.shared
+      ? "Shared by every device that uses your access code, so Forget everything clears them all. Starting a new conversation clears the chat, not these notes."
+      : "Tied to this browser. Starting a new conversation clears the chat, not these notes.";
+  }
   memoryList.replaceChildren();
 
   if (!memory.facts.length) {
@@ -896,7 +906,7 @@ if (memoryList) {
 if (memoryClear) {
   memoryClear.addEventListener("click", () => {
     void forgetAllFacts()
-      .then(() => announceStatus("Memory cleared."))
+      .then(() => announceStatus(memory.shared ? "Memory cleared on every device." : "Memory cleared."))
       .catch(() => announceStatus("Couldn't clear memory just now.", true));
   });
 }
@@ -981,6 +991,204 @@ function handleMemoryCommand(text) {
 }
 
 void loadMemory();
+
+/* ---------- reminders ---------- */
+// A reminder is kept on the server, so it survives a closed tab and reaches your
+// phone. While the app is open it is also shown here; the daily cron emails the
+// rest. Hobby can only run that cron once a day, which is why the app asks.
+const remindersList = $("#reminders-list"), remindersStatus = $("#reminders-status");
+const reminderForm = $("#reminder-form"), reminderInput = $("#reminder-input"), reminderWhen = $("#reminder-when");
+const reminders = { available: null, items: [] };
+const REMINDER_POLL_MS = 60000;
+
+function formatReminderTime(dueAt) {
+  const date = new Date(dueAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function renderReminders() {
+  if (!remindersList || !remindersStatus) return;
+  remindersStatus.textContent = reminders.available === true
+    ? "Saved on the server."
+    : reminders.available === false
+      ? "Reminders need the memory store."
+      : "Connecting…";
+  remindersStatus.classList.toggle("local-only", reminders.available === false);
+  remindersList.replaceChildren();
+
+  if (!reminders.items.length) {
+    const empty = document.createElement("li");
+    empty.className = "memory-empty";
+    empty.textContent = "No reminders set.";
+    remindersList.append(empty);
+    return;
+  }
+
+  for (const reminder of reminders.items) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = reminder.text;
+    const when = document.createElement("span");
+    when.className = "reminder-when";
+    when.textContent = formatReminderTime(reminder.dueAt);
+    label.append(when);
+    if (reminder.dueAt <= Date.now()) item.classList.add("reminder-due");
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "memory-forget";
+    remove.dataset.reminderId = reminder.id;
+    remove.textContent = "Remove";
+    item.append(label, remove);
+    remindersList.append(item);
+  }
+}
+
+async function loadReminders() {
+  try {
+    const res = await authenticatedFetch("/api/brief", { method: "GET" });
+    const data = await res.json().catch(() => ({}));
+    if (data.available === false) {
+      reminders.available = false;
+      reminders.items = [];
+    } else if (res.ok) {
+      reminders.available = true;
+      reminders.items = Array.isArray(data.reminders) ? data.reminders : [];
+    }
+  } catch {
+    reminders.available = null;
+  }
+  renderReminders();
+}
+
+function askNotificationPermission() {
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "default") void Notification.requestPermission();
+  } catch {}
+}
+
+function showReminderNotification(reminder) {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    new Notification("SPECTRA reminder", { body: reminder.text, tag: reminder.id });
+  } catch {}
+}
+
+// "text" is the whole phrase; the server reads the time out of it. A number for
+// dueAt skips that and is used by the Settings form.
+async function createReminder(text, dueAt) {
+  const body = Number.isFinite(dueAt) ? { text, dueAt } : { text };
+  const res = await authenticatedFetch("/api/brief", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.reminder) throw new Error(data.error || "I couldn't set that reminder.");
+  reminders.available = true;
+  if (Array.isArray(data.reminders)) reminders.items = data.reminders;
+  renderReminders();
+  return data.reminder;
+}
+
+async function removeReminder(id) {
+  const res = await authenticatedFetch(`/api/brief?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "I couldn't remove that reminder.");
+  if (Array.isArray(data.reminders)) reminders.items = data.reminders;
+  renderReminders();
+}
+
+// Claims what is due. The server removes each one as it is handed over, so a
+// reminder is shown or emailed once, never twice.
+async function checkDueReminders() {
+  try {
+    const res = await authenticatedFetch("/api/brief?action=due", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    const due = Array.isArray(data.due) ? data.due : [];
+    if (!due.length) return;
+    for (const reminder of due) {
+      const line = `Reminder: ${reminder.text}`;
+      addLine("alice", line);
+      pushHistory({ role: "assistant", content: line });
+      announceStatus(line);
+      showReminderNotification(reminder);
+    }
+    await loadReminders();
+  } catch {
+    // A reminder that cannot be checked now is still in the store for later.
+  }
+}
+
+const REMIND_PATTERN = /^remind\s+me\b/i;
+
+function handleReminderCommand(text) {
+  if (!REMIND_PATTERN.test(text)) return false;
+  addLine("user", text);
+  pushHistory({ role: "user", content: text });
+  setState("thinking", "Setting the reminder…");
+  createReminder(text)
+    .then((reminder) => {
+      const reply = `I'll remind you ${formatReminderTime(reminder.dueAt)}: ${reminder.text}.`;
+      addLine("alice", reply);
+      pushHistory({ role: "assistant", content: reply });
+      setState("idle");
+      askNotificationPermission();
+      void speakAndContinue(reply);
+    })
+    .catch((error) => {
+      const reply = error.message || "I couldn't set that reminder.";
+      addLine("alice", reply);
+      pushHistory({ role: "assistant", content: reply });
+      setState("idle", reply, true);
+      void speakAndContinue(reply);
+    });
+  return true;
+}
+
+if (remindersList) {
+  remindersList.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-reminder-id]");
+    if (!button) return;
+    button.disabled = true;
+    void removeReminder(button.dataset.reminderId).catch((error) => announceStatus(error.message, true));
+  });
+}
+
+if (reminderForm) {
+  reminderForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = reminderInput.value.trim();
+    const when = reminderWhen.value ? new Date(reminderWhen.value).getTime() : NaN;
+    if (!text || !Number.isFinite(when)) {
+      announceStatus("Add what to remind you about and a time.", true);
+      return;
+    }
+    void createReminder(text, when)
+      .then(() => {
+        reminderInput.value = "";
+        reminderWhen.value = "";
+        announceStatus("Reminder set.");
+        askNotificationPermission();
+      })
+      .catch((error) => announceStatus(error.message, true));
+  });
+}
+
+void loadReminders().then(checkDueReminders);
+setInterval(() => {
+  if (document.visibilityState === "visible") void checkDueReminders();
+}, REMINDER_POLL_MS);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void checkDueReminders();
+});
 
 /* ---------- voice / text views ---------- */
 function setView(nextView, options = {}) {
@@ -2351,6 +2559,7 @@ function handleMessage(text, inputTiming = {}) {
   }
   if (rec) stopListening();
   stopSpeaking();
+  if (!pendingItem && (!liveVoiceEnabled() || !liveVoiceActive()) && handleReminderCommand(text)) return;
   if (!pendingItem && (!liveVoiceEnabled() || !liveVoiceActive()) && handleMemoryCommand(text)) return;
   // With live voice on, a typed message is another turn in the same conversation.
   if (liveVoiceEnabled()) {
@@ -2834,6 +3043,7 @@ function sendTyped() {
   box.value = "";
   box.style.height = "";
   updateControls();
+  if (currentView === "text") box.focus({ preventScroll: true });
   handleMessage(text, { source: "typed" });
 }
 
@@ -2843,11 +3053,17 @@ box.addEventListener("input", () => {
   updateControls();
 });
 sendButton.addEventListener("click", sendTyped);
+// Touch keyboards have no Shift key, so Enter there adds a line and the send
+// button sends. On a keyboard, Enter sends and Shift + Enter adds a line.
+function typingOnTouchScreen() {
+  return window.matchMedia?.("(pointer: coarse)").matches === true;
+}
+
 box.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    sendTyped();
-  }
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  if (typingOnTouchScreen()) return;
+  e.preventDefault();
+  sendTyped();
 });
 
 document.querySelectorAll("[data-prompt]").forEach((button) => {
@@ -3421,6 +3637,7 @@ if (orbCanvas && orbCtx) {
       phase: Math.random() * Math.PI * 2,
       speed: 0.55 + Math.random() * 0.9,
       spark: Math.random() > 0.93,
+      warm: Math.random() < 0.2,
       radial: 0.28 + 0.72 * Math.cbrt(Math.random()),
     });
   }
@@ -3434,6 +3651,7 @@ if (orbCanvas && orbCtx) {
       phase: Math.random() * Math.PI * 2,
       size: 0.9 + Math.random() * 1.8,
       hueOffset: Math.random() - 0.5,
+      warm: Math.random() < 0.18,
     });
   }
 
@@ -3523,9 +3741,14 @@ if (orbCanvas && orbCtx) {
       const dotScale = Math.max(0.9, base / 180);
       const size = (0.72 + depth * 1.8 + visual.glow * 0.4 + visual.audio * 0.72) * dotScale;
 
+      // Gold is the warm accent: a warm dot brightens towards yellow at the
+      // strongest part of its flow, so the yellow moves with the sphere.
+      const warmth = particle.warm ? Math.min(1, 0.55 + flow * 0.35) : 0;
+      const hue = particle.warm ? 50 - (1 - warmth) * 8 : 192 + depth * 10;
+      const light = 62 + depth * 12 + warmth * 10;
       orbCtx.fillStyle = particle.spark
-        ? `rgba(233, 252, 255, ${Math.min(0.98, alpha + 0.28)})`
-        : `rgba(96, 226, 255, ${alpha})`;
+        ? `hsla(196, 100%, 97%, ${Math.min(0.98, alpha + 0.28)})`
+        : `hsla(${hue}, ${particle.warm ? 96 : 95}%, ${Math.min(92, light)}%, ${alpha})`;
       orbCtx.beginPath();
       orbCtx.arc(px, py, size * 0.5, 0, Math.PI * 2);
       orbCtx.fill();
@@ -3592,9 +3815,15 @@ if (orbCanvas && orbCtx) {
 
       const alpha = Math.max(0.08, Math.min(0.95, (1 - z2) * 0.55 + audio * 0.12));
       const size = Math.max(0.5, p.size * depthScale);
-      const hue = fluidVisual.hueBase + p.hueOffset * fluidVisual.hueRange + z2 * 15;
 
-      orbCtx.fillStyle = `hsla(${hue}, 95%, 65%, ${alpha})`;
+      // Movement adds yellow: the harder the field pushes a warm particle, the
+      // more gold it turns. A cool particle stays in the cyan range.
+      const motion = Math.min(1, (Math.abs(flow.dx) + Math.abs(flow.dy) + Math.abs(flow.dz)) * 4);
+      const warmth = p.warm ? Math.min(1, 0.5 + motion * 0.5) : 0;
+      const hue = p.warm ? 50 - (1 - warmth) * 8 : fluidVisual.hueBase + p.hueOffset * fluidVisual.hueRange + z2 * 15;
+      const light = 62 + warmth * 10 + z2 * 6;
+
+      orbCtx.fillStyle = `hsla(${hue}, 95%, ${Math.min(92, light)}%, ${alpha})`;
       orbCtx.beginPath();
       orbCtx.arc(px, py, size, 0, Math.PI * 2);
       orbCtx.fill();

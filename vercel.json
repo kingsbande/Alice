@@ -12,8 +12,14 @@
     },
     "api/look.js": {
       "maxDuration": 30
+    },
+    "api/brief.js": {
+      "maxDuration": 60
     }
   },
+  "crons": [
+    { "path": "/api/brief", "schedule": "0 4 * * *" }
+  ],
   "rewrites": [
     { "source": "/api/define", "destination": "/api/look?action=define" },
     { "source": "/api/related", "destination": "/api/look?action=related" },

@@ -17,6 +17,9 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
 - `api/speak.js`: protected Fish Audio text-to-speech proxy with built-in voice fallback in the browser.
 - `api/send-email.js`: sends a confirmed draft to a contact using Gmail SMTP.
 - `api/memory.js` + `lib/memory.js`: durable conversation and remembered facts, stored in Upstash Redis.
+- `lib/brief.js` + `api/brief.js`: the daily brief and timed reminders. One function serves both, because the free plan allows twelve.
+- `lib/reminders.js`: reads "in 20 minutes", "at 4pm" and "tomorrow at 9", and stores reminders in a sorted set.
+- `lib/redis.js` + `lib/mail.js`: the one Redis client and the one mailer that the brief, the reminders and email sending share.
 - `pc-agent/`: optional Windows-only local helper for confirmed PC actions. It is excluded from Vercel deployments.
 
 ## Run it
@@ -29,7 +32,11 @@ Browser voice (Web Speech API) + a serverless proxy that falls back across free 
    - `OPENROUTER_API_KEY`
    - `EXA_API_KEY` (optional; enables web search for time-sensitive questions, used first)
    - `TAVILY_API_KEY` (optional; the fallback search provider when Exa is missing or fails)
-   - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (optional; enable permanent memory)
+   - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (optional; enable permanent memory, reminders and the brief)
+   - `SPECTRA_MEMORY_ID` (optional; one shared id so every device sees the same facts and reminders; leave it empty to keep each browser separate)
+   - `CRON_SECRET` (required for the daily brief; a random string that Vercel sends with the cron call)
+   - `BRIEF_EMAIL_TO` (optional; where the brief goes; empty means `SMTP_USER`)
+   - `BRIEF_LOCATION` (optional; the town for the weather line; empty falls back to `PLACES_DEFAULT_LOCATION`)
    - `PHONE_CONTACTS_JSON` (contact names mapped to phone numbers, for example `{"mr banda":"+265999123456"}`; needed for calling)
   - `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `GOOGLE_CALENDAR_REFRESH_TOKEN` (optional; read-only calendar access), or `GOOGLE_CALENDAR_API_KEY` for a calendar that is public on the web
   - `APIFY_API_KEY` (optional; enables the nearby-places search, which is paid per place scraped)
@@ -159,7 +166,21 @@ SPECTRA keeps two things: the recent conversation, so reopening the page restore
 
 Memory needs an Upstash Redis database (the free tier is ample): create one at [console.upstash.com](https://console.upstash.com), open its **REST API** tab, and set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. Without those variables SPECTRA keeps memory in this browser's local storage instead, and the panel says so — nothing breaks, the memory just does not leave that browser.
 
-Facts are capped at 40 (240 characters each) and only those are sent to the model, as a short block in the system prompt; the whole transcript is never injected. Memory is scoped to the access code plus a random id stored in this browser, so it is per-browser rather than a real account: the laptop and the phone keep separate memories, clearing site data starts a fresh one, and anyone with both your access code and that browser's storage could read it. The transcript keeps the recent conversation exactly as typed, so an address or number you type there is stored too; remembered facts are stricter and reject anything containing an email address or a URL. Nothing from email drafts or the PC helper is stored. Clearing site data removes the transcript, and **Forget everything** removes the facts.
+### Sharing facts across devices
+By default the facts belong to one browser. Set `SPECTRA_MEMORY_ID` to a short id of your own (8-64 letters, digits, dashes or underscores, for example a UUID) and every device that uses the same access code reads and writes the same facts. The id is read on the server only, so no device can point at another bucket. Leave the variable empty and memory stays per browser, exactly as before.
+
+The first time a device opens the app after you set the id, the facts it already had are copied into the shared list once and marked `migrated`; the copy is recorded in Redis, so opening the app again does not duplicate them. The conversation transcript is still per browser, so the laptop and the phone keep separate threads while sharing what SPECTRA remembers about you.
+
+Facts are capped at 40 (240 characters each) and only those are sent to the model, as a short block in the system prompt; the whole transcript is never injected. The scope is the shared id when it is set, otherwise the access code plus a random id stored in this browser. This is not a real account: clearing site data starts a fresh transcript, and anyone with your access code could read the shared facts. The transcript keeps the recent conversation exactly as typed, so an address or number you type there is stored too; remembered facts are stricter and reject anything containing an email address or a URL. Nothing from email drafts or the PC helper is stored. Clearing site data removes the transcript, and **Forget everything** removes the facts.
+
+## Daily brief and reminders
+Two things run from one scheduled function, `api/brief.js`. Say or type "remind me at 4pm to call Mr Banda", "remind me in 20 minutes to stretch" or "remind me tomorrow at 9 to send the report", and the time is read on the server and stored. The **Reminders** section of Settings lists each one with its time and a **Remove** button; you can also add one there with a time picker. SPECTRA says when a reminder is due while the tab is open, and asks the browser for a notification. Reminders are shared when `SPECTRA_MEMORY_ID` is set, so the phone and the laptop see the same list.
+
+The brief is a short email each morning: the date, the weather for `BRIEF_LOCATION`, the next 24 hours of calendar, and any reminders still waiting. It needs `SMTP_USER` and `SMTP_APP_PASSWORD` (see Email), plus the Upstash variables. It goes to `BRIEF_EMAIL_TO`, or to `SMTP_USER` when that is empty. No key is needed for the weather: it comes from Open-Meteo, the same free service the spoken forecast uses.
+
+Vercel's free Hobby plan runs a cron only once a day, so [vercel.json](./vercel.json) asks for `0 4 * * *` — 06:00 in Blantyre — on `/api/brief`. Vercel sends `CRON_SECRET` as a bearer token, and the function refuses the call without it. To get reminder email at the right minute rather than each morning, point a free scheduler (for example a cron job service that can send an HTTP request) at `https://<your-site>/api/brief?cron=due` with `Authorization: Bearer <CRON_SECRET>` every few minutes. The app also claims what is due on load and every 60 seconds while it is open, and a claimed reminder is removed before it is shown, so it is delivered once. A reminder with no email set is still shown in the app.
+
+Times are read in the calendar's zone (`GOOGLE_CALENDAR_TIME_ZONE`, default `Africa/Blantyre`). A bare hour takes the next reading ahead, so "at 4" said at 10:00 means 16:00. A past time is refused rather than guessed, reminders stay under a year ahead, and a reminder never holds an email address or a link.
 
 ## Listening modes
 SPECTRA starts in **Tap** mode on every page load. **Conversation** mode listens after each reply, without listening while SPECTRA speaks. It retries silence up to three times, then pauses; say "goodbye", "that's all", or "stop listening", press Escape, or tap the orb while listening to leave the mode.
@@ -226,9 +247,19 @@ Model names change. If a provider starts failing, set `GROQ_MODEL`, `GEMINI_MODE
 ### Memory
 1. Ask a question, reload the page, and verify the conversation comes back.
 2. Say “remember that I live in Blantyre”; reload and confirm the fact appears in Settings and that SPECTRA uses it without being reminded.
+3. With `SPECTRA_MEMORY_ID` set, add a fact in one browser, then open the app in another browser or on the phone with the same access code: the fact is there, tagged as coming from the other device once migrated. Clear the variable and restart: each browser shows only its own facts again.
 3. Say “forget that I live in Blantyre” and verify the fact disappears from Settings; then say “forget everything” and verify the list empties.
 4. Remove the Upstash variables, restart, and reload; the panel should say memory is saved in this browser only, and chats must still work.
 5. Start a new conversation and confirm the chat clears while the remembered facts remain.
+
+### Brief and reminders
+1. Type "remind me in 2 minutes to stretch"; SPECTRA should name the reminder and its time, and the Reminders panel should list it.
+2. Keep the tab open for two minutes; the reminder should appear in the chat and as a browser notification if you allowed one.
+3. Type a reminder whose time has passed, such as "remind me at 3am to call"; it must be refused, and the reason given.
+4. Reload the page; the reminder should still be listed, and nothing should be delivered twice.
+5. Press **Remove** on a reminder; it should leave the list and not come back.
+6. With `CRON_SECRET` set, call `/api/brief?cron=brief` with no bearer token; the answer must be `401`. Call it with the right token and check the brief text: date, weather for `BRIEF_LOCATION`, the next day of calendar, and waiting reminders.
+7. Set a reminder one minute ahead, then call `/api/brief?cron=due` with the bearer token; it should return the reminder once, and a second call should return none.
 
 ### Email
 1. Draft an email, then say or type "cancel"; verify nothing is sent.

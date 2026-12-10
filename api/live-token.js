@@ -21,6 +21,7 @@ const {
   getTranscript,
   isMemoryConfigured,
   isValidDeviceId,
+  resolveScope,
   sanitizeFactText,
 } = require("../lib/memory.js");
 
@@ -132,7 +133,7 @@ async function readLiveFacts(req) {
   const deviceId = req.headers?.["x-alice-device"];
   if (typeof deviceId === "string" && isValidDeviceId(deviceId.trim()) && isMemoryConfigured()) {
     try {
-      return buildFactsBlock(await getFacts(deviceId.trim()));
+      return buildFactsBlock(await getFacts(resolveScope(deviceId.trim())));
     } catch {
       // The client copy keeps Live useful if the optional memory store is down.
     }

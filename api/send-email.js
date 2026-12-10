@@ -1,5 +1,5 @@
-const nodemailer = require("nodemailer");
 const { checkAccess } = require("../lib/auth.js");
+const { sendMail } = require("../lib/mail.js");
 
 const dailySendCounts = new Map();
 const MAX_RECIPIENT_LENGTH = 120;
@@ -44,28 +44,6 @@ function releaseDailySend(day) {
   const count = dailySendCounts.get(day) || 0;
   if (count <= 1) dailySendCounts.delete(day);
   else dailySendCounts.set(day, count - 1);
-}
-
-async function sendMail({ to, subject, text }) {
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_APP_PASSWORD,
-    },
-  });
-
-  const result = await transporter.sendMail({
-    from: process.env.SMTP_USER,
-    to,
-    subject,
-    text,
-  });
-  if (Array.isArray(result.rejected) && result.rejected.length) {
-    throw new Error("The recipient was rejected by the mail server.");
-  }
 }
 
 module.exports = async (req, res) => {

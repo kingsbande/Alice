@@ -80,7 +80,21 @@
             </form>
             <ul class="memory-list" id="memory-list" aria-label="Things SPECTRA remembers"></ul>
             <button class="memory-clear" id="memory-clear" type="button" disabled>Forget everything</button>
-            <p class="memory-note">Tied to this browser. Starting a new conversation clears the chat, not these notes.</p>
+            <p class="memory-note" id="memory-note">Tied to this browser. Starting a new conversation clears the chat, not these notes.</p>
+          </div>
+
+          <div class="memory-panel">
+            <div class="memory-head">
+              <span class="memory-title">Reminders</span>
+              <span class="memory-status" id="reminders-status">Connecting…</span>
+            </div>
+            <form class="memory-add reminder-add" id="reminder-form">
+              <input id="reminder-input" type="text" maxlength="160" placeholder="Call Mr Banda" autocomplete="off" aria-label="What to remind you about">
+              <input id="reminder-when" type="datetime-local" aria-label="When to remind you">
+              <button type="submit">Set</button>
+            </form>
+            <ul class="memory-list" id="reminders-list" aria-label="Your reminders"></ul>
+            <p class="memory-note" id="reminders-note">Say “remind me at 4pm to call Mr Banda”, or set one here. Reminders are emailed to you and appear in the chat while SPECTRA is open.</p>
           </div>
         </div>
       </details>
@@ -157,7 +171,7 @@
       </div>
       <footer class="chat-footer">
         <div class="composer">
-          <textarea id="box" rows="1" placeholder="Message SPECTRA…" autocomplete="off" aria-label="Message SPECTRA"></textarea>
+          <textarea id="box" rows="1" placeholder="Message SPECTRA…" autocomplete="off" enterkeyhint="send" aria-label="Message SPECTRA"></textarea>
           <div class="composer-tools">
             <button class="ghost-mic" id="text-mic" type="button" aria-label="Start voice input" title="Talk to SPECTRA">
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>

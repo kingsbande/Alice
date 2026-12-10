@@ -1,7 +1,7 @@
 // SPECTRA proxy: tries each configured free provider in order, falls back on error or rate limit.
 // Keys live in environment variables, never in the browser.
 const { checkAccess } = require("../lib/auth.js");
-const { buildFactsBlock, getFacts, isValidDeviceId } = require("../lib/memory.js");
+const { buildFactsBlock, getFacts, isValidDeviceId, resolveScope } = require("../lib/memory.js");
 const {
   CACHE_TTL_MS,
   CACHE_MAX_ENTRIES,
@@ -162,7 +162,7 @@ async function readFactsBlock(req) {
   if (!isValidDeviceId(deviceId)) return "";
 
   try {
-    return buildFactsBlock(await getFacts(deviceId));
+    return buildFactsBlock(await getFacts(resolveScope(deviceId)));
   } catch {
     return "";
   }

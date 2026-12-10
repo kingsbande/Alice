@@ -6,8 +6,9 @@
 //   DELETE /api/memory?all=1      -> forget everything
 //   PUT    /api/memory  { transcript } -> save the recent conversation
 //
-// Every request needs the access code and the browser's device id. Memory is
-// scoped to that pair; there are no accounts.
+// Every request needs the access code and the browser's device id. Facts are
+// scoped on the server: one shared bucket when SPECTRA_MEMORY_ID is set, the
+// device's own bucket when it is not. The conversation stays per device.
 
 const { checkAccess } = require("../lib/auth.js");
 const {
@@ -16,7 +17,9 @@ const {
   deleteFact,
   getSnapshot,
   isMemoryConfigured,
+  isSharedMemory,
   isValidDeviceId,
+  resolveScope,
   sanitizeFactText,
   saveTranscript,
 } = require("../lib/memory.js");
@@ -48,17 +51,20 @@ module.exports = async (req, res) => {
     return res.status(400).json({ error: "Missing or invalid device id." });
   }
 
+  const scope = resolveScope(deviceId);
+  const shared = isSharedMemory();
+
   // Unconfigured storage is not an error: the browser keeps its own copy and
   // chat carries on without long-term facts.
   if (!isMemoryConfigured()) {
-    return res.status(200).json({ available: false, facts: [], transcript: [] });
+    return res.status(200).json({ available: false, shared, facts: [], transcript: [] });
   }
 
   const method = typeof req.method === "string" ? req.method.toUpperCase() : "GET";
 
   try {
     if (method === "GET") {
-      const snapshot = await getSnapshot(deviceId);
+      const snapshot = await getSnapshot(scope, deviceId);
       res.setHeader("Cache-Control", "no-store");
       return res.status(200).json(snapshot);
     }
@@ -68,9 +74,9 @@ module.exports = async (req, res) => {
       if (!text) {
         return res.status(400).json({ error: "Send a short, plain-text memory to keep." });
       }
-      const facts = await addFact(deviceId, text);
+      const facts = await addFact(scope, text);
       if (!facts) return res.status(400).json({ error: "That memory could not be saved." });
-      return res.status(200).json({ available: true, facts });
+      return res.status(200).json({ available: true, shared, facts });
     }
 
     if (method === "DELETE") {
@@ -79,9 +85,9 @@ module.exports = async (req, res) => {
       if (!all && !id) {
         return res.status(400).json({ error: "Choose a memory to forget, or all of them." });
       }
-      const facts = all ? await clearFacts(deviceId) : await deleteFact(deviceId, id);
+      const facts = all ? await clearFacts(scope) : await deleteFact(scope, id);
       if (!facts) return res.status(404).json({ error: "There is no such memory." });
-      return res.status(200).json({ available: true, facts });
+      return res.status(200).json({ available: true, shared, facts });
     }
 
     if (method === "PUT") {
